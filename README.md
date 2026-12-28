@@ -412,7 +412,7 @@ Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for setup inst
 - [Commander.js](https://github.com/tj/commander.js/) — CLI argument parsing
 - [glob](https://github.com/isaacs/node-glob) — File pattern matching
 - [semver](https://github.com/npm/node-semver) — Semantic version parsing and comparison
-- [FastEmbed](https://github.com/Anush008/fastembed) — Local embedding generation for semantic checks
+- [FastEmbed](https://github.com/qdrant-labs/fastembed-js) — Local embedding generation for semantic checks
 
 ## License
 
