@@ -1,4 +1,5 @@
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { DirectoryValidator } from './directoryValidator.js';
 import type { DocFreshnessConfig, Document, Reference } from '../types.js';
@@ -125,11 +126,68 @@ describe('DirectoryValidator', () => {
     }
   });
 
+  it('reports a missing path as not found when only the root-relative candidate is outside root', async () => {
+    const results = await new DirectoryValidator().validateBatch([makeRef('../src/definitely-missing-dir')], doc, config);
+    expect(results[0].valid).toBe(false);
+    expect(results[0].message).toBe('Directory/file not found: ../src/definitely-missing-dir');
+  });
+
   it('rejects paths that escape project root', async () => {
     const validator = new DirectoryValidator();
     const results = await validator.validateBatch([makeRef('../../../../etc/passwd')], doc, config);
     expect(results[0].valid).toBe(false);
     expect(results[0].message).toContain('escapes project root');
+  });
+
+  it('tries the doc-relative candidate before rethrowing a root-relative permission error', async () => {
+    const rootDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'doc-freshness-directory-eacces-'));
+    try {
+      await fs.promises.mkdir(path.join(rootDir, 'docs', 'src'), { recursive: true });
+      await fs.promises.writeFile(path.join(rootDir, 'docs', 'src', 'index.ts'), '');
+      const permissionError = Object.assign(new Error('permission denied'), { code: 'EACCES' });
+      const realpath = fs.promises.realpath;
+      vi.spyOn(fs.promises, 'realpath').mockImplementation(async (candidate, options) =>
+        String(candidate).startsWith(path.join(rootDir, 'src') + path.sep) ? Promise.reject(permissionError) : realpath(candidate, options)
+      );
+      const guide = makeBaseDoc({ path: 'docs/guide.md' });
+
+      const [found] = await new DirectoryValidator().validateBatch([makeRef('src/index.ts')], guide, { ...config, rootDir });
+      expect(found.valid).toBe(true);
+      await expect(new DirectoryValidator().validateBatch([makeRef('src/missing.ts')], guide, { ...config, rootDir })).rejects.toBe(
+        permissionError
+      );
+    }
+    finally {
+      vi.restoreAllMocks();
+      await fs.promises.rm(rootDir, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects symlinks that resolve outside project root and accepts symlinks inside it', async () => {
+    const tempDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'doc-freshness-directory-symlink-'));
+    const rootDir = path.join(tempDir, 'root');
+    const outsideDir = path.join(tempDir, 'outside');
+    try {
+      await fs.promises.mkdir(path.join(rootDir, 'src'), { recursive: true });
+      await fs.promises.mkdir(outsideDir);
+      await fs.promises.writeFile(path.join(outsideDir, 'secret.txt'), 'outside');
+      await fs.promises.symlink(outsideDir, path.join(rootDir, 'linked'), 'dir');
+      await fs.promises.symlink(path.join(rootDir, 'src'), path.join(rootDir, 'src-link'), 'dir');
+
+      const results = await new DirectoryValidator().validateBatch(
+        [makeRef('linked'), makeRef('linked/secret.txt'), makeRef('linked/secre.txt'), makeRef('src-link')],
+        makeBaseDoc({ path: 'docs/README.md' }),
+        { ...config, rootDir }
+      );
+
+      expect(results.map((result) => result.valid)).toEqual([false, false, false, true]);
+      expect(results[0].message).toContain('escapes project root');
+      expect(results[1].message).toContain('escapes project root');
+      expect(results[2].suggestion).toBeNull();
+    }
+    finally {
+      await fs.promises.rm(tempDir, { recursive: true, force: true });
+    }
   });
 
   it('uses custom illustrative patterns from config', async () => {
