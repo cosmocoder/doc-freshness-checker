@@ -135,12 +135,45 @@ describe('VectorSearch', () => {
       expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('initialization failed'), expect.any(String));
     });
 
+    describe('download message', () => {
+      const currentModelDir = 'Qdrant_bge-small-en-v1.5-onnx-Q';
+      let home: string;
+
+      beforeEach(async () => {
+        home = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'doc-freshness-home-'));
+        vi.spyOn(os, 'homedir').mockReturnValue(home);
+      });
+
+      afterEach(async () => {
+        vi.mocked(os.homedir).mockRestore();
+        await fs.promises.rm(home, { recursive: true, force: true });
+      });
+
+      it.each([
+        { state: 'no model is cached', file: null, announced: true },
+        { state: 'only the fastembed 2 model is cached', file: 'fast-bge-small-en-v1.5/model_optimized.onnx', announced: true },
+        { state: 'the model download was interrupted', file: `${currentModelDir}/model_optimized.onnx.part`, announced: true },
+        { state: 'the model is cached', file: `${currentModelDir}/model_optimized.onnx`, announced: false },
+      ])('is announced=$announced when $state', async ({ file, announced }) => {
+        if (file) {
+          const filePath = path.join(home, '.doc-freshness', 'fastembed-cache', file);
+          await fs.promises.mkdir(path.dirname(filePath), { recursive: true });
+          await fs.promises.writeFile(filePath, '');
+        }
+        const logSpy = captureLog();
+
+        await createVS().initialize();
+
+        expect(logSpy.mock.calls.flat().join(' ').includes('Downloading embedding model')).toBe(announced);
+      });
+    });
+
     it('logs verbose messages when verbose is enabled', async () => {
       const logSpy = captureLog();
       const vs = createVS({ verbose: true });
       await vs.initialize();
       const msgs = logSpy.mock.calls.flat().join(' ');
-      expect(msgs).toContain('model');
+      expect(msgs).toContain('Embedding model loaded.');
     });
   });
 
@@ -759,7 +792,7 @@ describe('VectorSearch', () => {
 
       // Only fake setTimeout so that fs.promises and other I/O remain real.
       // Timer advances are done in a loop because initialize() performs async
-      // I/O (mkdir, readdir) before reaching the retry setTimeout. A single
+      // I/O (mkdir) before reaching the retry setTimeout. A single
       // advanceTimersByTimeAsync call would complete before the timer is even
       // registered. The loop alternates between advancing the fake clock and
       // yielding to the real event loop via setImmediate, giving I/O callbacks

@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
-import { homedir } from 'os';
+import os from 'os';
 import { EmbeddingModel, FlagEmbedding } from 'fastembed';
 import { CacheManager } from '../cache/cacheManager.js';
 import { pruneOldestEntries, setWithMaxEntries } from '../utils/boundedMap.js';
@@ -26,6 +26,8 @@ import type {
 
 // FastEmbed configuration
 const EMBEDDING_DIMENSIONS = 384; // bge-small-en-v1.5 dimensions
+// Where fastembed stores BGESmallENV15; a mismatch only affects the download message
+const MODEL_CACHE_FILE = path.join('Qdrant_bge-small-en-v1.5-onnx-Q', 'model_optimized.onnx');
 const MAX_RETRIES = 3;
 const MAX_EMBEDDING_CACHE_ENTRIES = 20000;
 
@@ -62,7 +64,7 @@ export class VectorSearch {
 
     // Cache settings
     this.cacheManager = cacheManager;
-    this.modelCacheDir = path.join(homedir(), '.doc-freshness', 'fastembed-cache');
+    this.modelCacheDir = path.join(os.homedir(), '.doc-freshness', 'fastembed-cache');
   }
 
   /**
@@ -88,7 +90,7 @@ export class VectorSearch {
       await fs.promises.mkdir(this.modelCacheDir, { recursive: true });
 
       // Check if this is a first-time download (model not cached yet)
-      const modelCacheExists = await this.checkModelCacheExists();
+      const modelCacheExists = fs.existsSync(path.join(this.modelCacheDir, MODEL_CACHE_FILE));
       if (!modelCacheExists) {
         console.log('  Downloading embedding model (first run only)...');
       }
@@ -141,20 +143,6 @@ export class VectorSearch {
    */
   isAvailable(): boolean {
     return this.model !== null;
-  }
-
-  /**
-   * Check if model cache directory has the model files
-   */
-  private async checkModelCacheExists(): Promise<boolean> {
-    try {
-      const entries = await fs.promises.readdir(this.modelCacheDir, { withFileTypes: true });
-      // Check if there are any subdirectories (fastembed stores models in subdirs like 'fast-bge-small-en-v1.5')
-      return entries.some((entry) => entry.isDirectory() && entry.name.includes('bge'));
-    }
-    catch {
-      return false;
-    }
   }
 
   /**
