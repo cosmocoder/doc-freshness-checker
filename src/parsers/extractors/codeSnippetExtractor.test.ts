@@ -134,6 +134,48 @@ describe('CodeSnippetExtractor', () => {
       expect(refs[0].argumentNames).toEqual(['name', 'email']);
     });
 
+    it('counts Python keyword arguments and leaves other languages without a keyword count', () => {
+      const python = makeDoc(['```python', 'configure(path, debug=True, level == 2, **extra)', '```'].join('\n'));
+      const [pythonCall] = extractor.extract(python).filter((r) => r.kind === 'function-call');
+      expect(pythonCall.linkText).toBe('4');
+      expect(pythonCall.keywordArgumentCount).toBe(2);
+
+      const typescript = makeDoc(['```typescript', 'configure(path, debug = true);', '```'].join('\n'));
+      const [typescriptCall] = extractor.extract(typescript).filter((r) => r.kind === 'function-call');
+      expect(typescriptCall.linkText).toBe('2');
+      expect(typescriptCall.keywordArgumentCount).toBeUndefined();
+    });
+
+    it('marks calls that spread or unpack arguments, per language', () => {
+      const doc = makeDoc(
+        [
+          '```python',
+          'connect(*address)',
+          'connect(**settings)',
+          'connect(...)',
+          'connect(port * 2)',
+          '```',
+          '```typescript',
+          'mount(...args);',
+          '```',
+          '```go',
+          'Connect(*address)',
+          'Connect(addresses...)',
+          '```',
+        ].join('\n')
+      );
+      const calls = extractor.extract(doc).filter((r) => r.kind === 'function-call');
+      expect(calls.map((call) => [call.raw, call.unpacksArguments])).toEqual([
+        ['connect', true],
+        ['connect', true],
+        ['connect', true],
+        ['connect', undefined],
+        ['mount', true],
+        ['Connect', undefined],
+        ['Connect', true],
+      ]);
+    });
+
     it('counts zero arguments', () => {
       const doc = makeDoc(['```typescript', 'initialize();', '```'].join('\n'));
       const refs = extractor.extract(doc).filter((r) => r.kind === 'function-call');

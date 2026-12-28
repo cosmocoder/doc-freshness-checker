@@ -3,7 +3,7 @@
 [![npm version](https://img.shields.io/npm/v/doc-freshness-checker.svg)](https://www.npmjs.com/package/doc-freshness-checker)
 [![npm downloads](https://img.shields.io/npm/dm/doc-freshness-checker.svg)](https://www.npmjs.com/package/doc-freshness-checker)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
-[![Node.js](https://img.shields.io/badge/node-%3E%3D24-brightgreen.svg)](https://nodejs.org/)
+[![Node.js](https://img.shields.io/badge/node-%3E%3D24.16.0-brightgreen.svg)](https://nodejs.org/)
 [![CI](https://github.com/cosmocoder/doc-freshness-checker/actions/workflows/release.yml/badge.svg)](https://github.com/cosmocoder/doc-freshness-checker/actions/workflows/release.yml)
 
 Validate documentation against your codebase to catch stale references before they create confusion or slow onboarding. `doc-freshness-checker` scans your docs, extracts references to files, URLs, versions, symbols, dependencies, and directory trees, then validates each one against source code and manifests.
@@ -41,12 +41,12 @@ Validate documentation against your codebase to catch stale references before th
 - **Manifest hints for version/dependency checks:** basic format-specific identifiers and versions from listed `package.json`, `requirements.txt`, `pyproject.toml`, `go.mod`, `Cargo.toml`, and `pom.xml` files.
   - In the general manifest candidate set, concrete versions take precedence over unpinned entries. Python package names retain their Python-specific source precedence. Among equally concrete candidates, the later configured manifest wins.
   - Cargo parses simple and inline-table entries in `[dependencies]`, `[dev-dependencies]`, `[build-dependencies]`, and `[workspace.dependencies]`. Workspace references resolve from matching workspace definitions across explicitly listed `Cargo.toml` files. Dependency subtables, dotted keys, and target-specific sections are not parsed.
-- **Reporters:** `console`, `json`, `markdown`, `enhanced`.
+- **Reporters:** `console`, `json`, `markdown`, `enhanced`. In a Git repository with graph linking enabled, `enhanced` also lists the documents whose referenced code changed in the last seven days.
 - **Advanced modes:** incremental checking, freshness scoring, graph linking, semantic vector search.
 
 ## Prerequisites
 
-- **Node.js** >= 24
+- **Node.js** >= 24.16.0
 - **npm** >= 11
 
 ## Installation
@@ -138,7 +138,7 @@ Options:
   --vector-search         Enable semantic vector search for doc-code mismatches
 ```
 
-Incremental mode skips unchanged documents only after a clean run when the effective configuration and project inventory are unchanged. It conservatively revalidates all documents when filesystem or external inputs cannot be fingerprinted safely.
+Incremental mode skips unchanged documents only after a clean run when the effective configuration and project inventory are unchanged. It conservatively revalidates all documents when filesystem or external inputs cannot be fingerprinted safely. The report file that a reporter writes to `outputPath` is not part of the project inventory, unless a validator reads it as an input.
 
 `--reporter` accepts only the four choices shown above. An unsupported value prints an error and exits with status `1`.
 With vector search enabled, potential mismatches appear under **Semantic Analysis** in text reports and as `vectorMismatches` in JSON.
@@ -211,7 +211,7 @@ The checker resolves `./services/userService` against the project source tree (t
    💡 Did you mean: sendOnboardingEmail?
 ```
 
-**Function signatures** — checks that the number of arguments shown in a code example matches the function's current signature, accounting for optional and rest parameters. When an example uses simple placeholder identifiers like `name, email`, those are also compared to the current parameter names to catch renamed positional parameters.
+**Function signatures** — checks that the number of arguments shown in a code example matches the function's current signature, accounting for optional and rest parameters. In Python, `**kwargs` accepts any number of keyword arguments, but no extra positional arguments. A call that spreads or unpacks an argument (`...args`, `*args`, `**mapping`, or Go `args...`) passes an unknown number of arguments, so its argument count is not checked and the call is reported as skipped. When an example uses simple placeholder identifiers like `name, email`, those are also compared to the current parameter names to catch renamed positional parameters.
 
 ````markdown
 ```typescript
@@ -262,6 +262,8 @@ rules: {
 ### False Positive Reduction
 
 Illustrative paths and symbols (e.g., tutorial placeholders) are detected automatically and can be skipped or downgraded in severity via rule configuration.
+
+To mark more paths as illustrative, add regular expressions to `illustrativePatterns` on the `file-path`, `directory-structure`, or `code-snippet` rule. Each pattern is matched without regard to case, in addition to the built-in patterns. For `code-snippet`, the patterns apply to import paths.
 
 ## Configuration
 
@@ -327,7 +329,7 @@ export default {
   },
 
   reporters: ['console'],
-  cache: { enabled: true, dir: '.doc-freshness-cache', maxAge: 86400000 },
+  cache: { enabled: true, dir: '.doc-freshness-cache' },
   incremental: { enabled: false },
   vectorSearch: { enabled: false, similarityThreshold: 0.3 },
   verbose: false,
@@ -336,13 +338,26 @@ export default {
 
 </details>
 
-The `urlValidation`, `freshnessScoring`, `freshnessScoring.weights`, and `freshnessScoring.thresholds` sections must be plain objects.
+`outputPath` accepts one file reporter. A config that combines `outputPath` with more than one of `json`, `markdown`, and
+`enhanced` is rejected, because each report would overwrite the previous one.
+
+The `urlValidation`, `vectorSearch`, `freshnessScoring`, `freshnessScoring.weights`, and `freshnessScoring.thresholds` sections must be plain objects.
 Numeric settings are validated before a run starts. `urlValidation.timeout` must be a positive finite number no greater
 than `2147483647` milliseconds (Node.js's maximum timer delay), and `urlValidation.concurrency` must be a positive
-integer. Effective freshness-scoring weights—including defaults for omitted factors—must each be finite values from 0
+integer. `vectorSearch.similarityThreshold` must be a finite number from 0 through 1. A documentation section is reported
+as a semantic mismatch when its best code-comment similarity is below this value, so a higher value reports more
+mismatches. Effective freshness-scoring weights—including defaults for omitted factors—must each be finite values from 0
 through 1. Omitted factors retain their defaults; weights are not normalized, and final freshness scores are capped to the
 documented `0..100` range. Grade thresholds must be finite values from 0
-through 100 in strictly descending order: `gradeA > gradeB > gradeC > gradeD`.
+through 100 in strictly descending order: `gradeA > gradeB > gradeC > gradeD`. Freshness scores are computed from the
+code-to-doc graph, so `freshnessScoring.enabled: true` (or `--score`) is rejected when `graph.enabled` is `false`.
+
+Every regular source file that `sourcePatterns` (or the built-in source patterns) matches must be readable. A read
+failure on a matched file, or a non-string pattern, aborts validation. The scan skips folders that it cannot read, and
+symlinks whose target is missing or is not a file. A pattern that matches nothing is not an error.
+
+The file-path and directory-structure validators report a referenced path as not found only when the path does not
+exist. Any other error while resolving the path, such as a permission error, aborts validation.
 
 Configured supported manifests (`package.json`, `requirements.txt`, `pyproject.toml`, `go.mod`, `Cargo.toml`, and `pom.xml`) must be readable; read failures abort validation. Parser errors also abort when a parser reports them. The regex-based parsers may treat malformed content as empty or partial and report missing dependencies instead. Unknown manifest basenames are ignored for compatibility. These parsers do not execute package managers.
 
@@ -372,6 +387,8 @@ console.log(results.summary);
 ```
 
 `run()` and `runWithConfig()` reject when a matched document cannot be read or an extractor or validator throws. `runWithConfig()` also rejects when its configuration file cannot be loaded. Matched paths confirmed to have disappeared between discovery and reading are ignored as a normal filesystem race.
+
+To add your own extractors or validators, use `DocFreshnessConfig.customExtractors` and `DocFreshnessConfig.customValidators`.
 
 Key exports:
 
