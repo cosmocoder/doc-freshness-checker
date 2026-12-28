@@ -173,7 +173,7 @@ describe('VectorSearch', () => {
       const vs = createVS({ verbose: true });
       await vs.initialize();
       const msgs = logSpy.mock.calls.flat().join(' ');
-      expect(msgs).toContain('model');
+      expect(msgs).toContain('Embedding model loaded.');
     });
   });
 
