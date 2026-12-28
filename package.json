@@ -64,8 +64,8 @@
     "npm": ">=11"
   },
   "volta": {
-    "node": "24.16.0",
-    "npm": "11.12.1"
+    "node": "26.15.1",
+    "npm": "11.21.3"
   },
   "engine-strict": true,
   "dependencies": {
