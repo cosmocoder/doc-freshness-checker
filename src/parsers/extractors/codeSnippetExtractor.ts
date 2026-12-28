@@ -1,11 +1,22 @@
 import { BaseExtractor } from './baseExtractor.js';
-import type { Document, Reference } from '../../types.js';
+import type { Document, Reference, SupportedSnippetLanguage } from '../../types.js';
 
-const LANGUAGE_ALIASES: Record<string, string[]> = {
+const LANGUAGE_ALIASES: Record<SupportedSnippetLanguage, string[]> = {
   javascript: ['javascript', 'js', 'jsx', 'mjs', 'cjs'],
   typescript: ['typescript', 'ts', 'tsx'],
   python: ['python', 'py'],
   go: ['go', 'golang'],
+};
+
+// `name=value` or `**mapping`; `==` is a comparison, not a keyword argument.
+const PYTHON_KEYWORD_ARGUMENT = /^(?:\*\*|[A-Za-z_]\w*\s*=(?!=))/;
+// A spread or unpacked argument hides the argument count.
+// Python reads a bare `...` as one Ellipsis argument, but docs use `f(...)` for omitted arguments, so it counts as unknown.
+const UNPACKED_ARGUMENT: Record<SupportedSnippetLanguage, RegExp> = {
+  javascript: /^\.\.\./,
+  typescript: /^\.\.\./,
+  python: /^(?:\*|\.\.\.$)/,
+  go: /\.\.\.$/,
 };
 
 /**
@@ -189,7 +200,9 @@ export class CodeSnippetExtractor extends BaseExtractor {
     while ((blockMatch = codeBlockPattern.exec(document.content)) !== null) {
       const langTag = blockMatch[1].toLowerCase();
       const lang = this.normalizeLanguage(langTag);
-      if (!lang) continue;
+      if (!lang) {
+        continue;
+      }
 
       const blockContent = blockMatch[2];
       const blockLine = this.findLineNumber(document.content, blockMatch.index);
@@ -202,9 +215,11 @@ export class CodeSnippetExtractor extends BaseExtractor {
     return references;
   }
 
-  private normalizeLanguage(tag: string): string | null {
+  private normalizeLanguage(tag: string): SupportedSnippetLanguage | null {
     for (const [lang, aliases] of Object.entries(LANGUAGE_ALIASES)) {
-      if (aliases.includes(tag)) return lang;
+      if (aliases.includes(tag)) {
+        return lang as SupportedSnippetLanguage;
+      }
     }
     return null;
   }
@@ -213,27 +228,31 @@ export class CodeSnippetExtractor extends BaseExtractor {
   // Import extraction
   // ---------------------------------------------------------------------------
 
-  private extractImports(content: string, lang: string, blockLine: number, doc: Document): Reference[] {
+  private extractImports(content: string, lang: SupportedSnippetLanguage, blockLine: number, doc: Document): Reference[] {
     const refs: Reference[] = [];
 
     if (lang === 'javascript' || lang === 'typescript') {
       this.extractJsImports(content, lang, blockLine, doc, refs);
-    } else if (lang === 'python') {
+    }
+    else if (lang === 'python') {
       this.extractPythonImports(content, lang, blockLine, doc, refs);
-    } else if (lang === 'go') {
+    }
+    else if (lang === 'go') {
       this.extractGoImports(content, lang, blockLine, doc, refs);
     }
 
     return refs;
   }
 
-  private extractJsImports(content: string, lang: string, blockLine: number, doc: Document, refs: Reference[]): void {
+  private extractJsImports(content: string, lang: SupportedSnippetLanguage, blockLine: number, doc: Document, refs: Reference[]): void {
     // Handles default, named, namespace, and default+named imports.
     const importPattern = /^[ \t]*import[ \t]+(?:type[ \t]+)?((?:[^ \t'"\n]+[ \t]+)*[^ \t'"\n]+)[ \t]+from[ \t]+['"]([^'"]+)['"]/gm;
     let match: RegExpExecArray | null;
     while ((match = importPattern.exec(content)) !== null) {
       const modulePath = match[2];
-      if (!modulePath.startsWith('.') && !modulePath.startsWith('/')) continue;
+      if (!modulePath.startsWith('.') && !modulePath.startsWith('/')) {
+        continue;
+      }
 
       const { importedSymbols, importSpecifiers } = this.parseJsImportSpecifiers(match[1]);
 
@@ -256,7 +275,9 @@ export class CodeSnippetExtractor extends BaseExtractor {
     const requirePattern = /(?:const|let|var)[ \t]+(?:\{([^{}]*)\}|(\w+))[ \t]*=[ \t]*require\([ \t]*['"]([^'"]+)['"][ \t]*\)/g;
     while ((match = requirePattern.exec(content)) !== null) {
       const modulePath = match[3];
-      if (!modulePath.startsWith('.') && !modulePath.startsWith('/')) continue;
+      if (!modulePath.startsWith('.') && !modulePath.startsWith('/')) {
+        continue;
+      }
 
       const symbols = match[1]
         ? match[1]
@@ -284,7 +305,7 @@ export class CodeSnippetExtractor extends BaseExtractor {
     }
   }
 
-  private extractPythonImports(content: string, lang: string, blockLine: number, doc: Document, refs: Reference[]): void {
+  private extractPythonImports(content: string, lang: SupportedSnippetLanguage, blockLine: number, doc: Document, refs: Reference[]): void {
     const fromImportPattern = /from\s+([\w.]+)\s+import\s+(.+)/g;
     let match: RegExpExecArray | null;
     while ((match = fromImportPattern.exec(content)) !== null) {
@@ -310,7 +331,7 @@ export class CodeSnippetExtractor extends BaseExtractor {
     }
   }
 
-  private extractGoImports(content: string, lang: string, blockLine: number, doc: Document, refs: Reference[]): void {
+  private extractGoImports(content: string, lang: SupportedSnippetLanguage, blockLine: number, doc: Document, refs: Reference[]): void {
     // Single import
     const singlePattern = /import\s+"([^"]+)"/g;
     let match: RegExpExecArray | null;
@@ -352,7 +373,7 @@ export class CodeSnippetExtractor extends BaseExtractor {
   // Function call extraction
   // ---------------------------------------------------------------------------
 
-  private extractFunctionCalls(content: string, lang: string, blockLine: number, doc: Document): Reference[] {
+  private extractFunctionCalls(content: string, lang: SupportedSnippetLanguage, blockLine: number, doc: Document): Reference[] {
     const refs: Reference[] = [];
     const lines = content.split('\n');
 
@@ -363,18 +384,27 @@ export class CodeSnippetExtractor extends BaseExtractor {
 
       while ((match = callPattern.exec(line)) !== null) {
         const funcName = match[1];
-        if (SKIP_IDENTIFIERS.has(funcName)) continue;
+        if (SKIP_IDENTIFIERS.has(funcName)) {
+          continue;
+        }
 
         // Skip method calls (preceded by dot)
-        if (match.index > 0 && line[match.index - 1] === '.') continue;
+        if (match.index > 0 && line[match.index - 1] === '.') {
+          continue;
+        }
 
         // Skip definitions and constructors
         const before = line.substring(Math.max(0, match.index - 20), match.index);
-        if (/\b(?:function|def|class|new|typeof|interface|type)\s*$/.test(before)) continue;
+        if (/\b(?:function|def|class|new|typeof|interface|type)\s*$/.test(before)) {
+          continue;
+        }
 
-        const arity = this.countArguments(line, match.index + match[0].length - 1, lines, i);
-        if (arity === null) continue;
-        const argumentNames = this.extractArgumentNames(line, match.index + match[0].length - 1, lines, i);
+        const args = this.callArguments(line, match.index + match[0].length - 1, lines, i);
+        if (args === null) {
+          continue;
+        }
+        const names = args.map((argument) => this.extractArgumentName(argument));
+        const argumentNames = names.every((name) => name !== null) ? (names as string[]) : undefined;
 
         refs.push({
           type: this.type,
@@ -384,8 +414,10 @@ export class CodeSnippetExtractor extends BaseExtractor {
           raw: match[0].slice(0, -1), // function name without the paren
           sourceFile: doc.path,
           language: lang,
-          linkText: String(arity),
+          linkText: String(args.length),
           argumentNames,
+          ...(lang === 'python' ? { keywordArgumentCount: args.filter((argument) => PYTHON_KEYWORD_ARGUMENT.test(argument)).length } : {}),
+          ...(args.some((argument) => UNPACKED_ARGUMENT[lang].test(argument)) ? { unpacksArguments: true } : {}),
         });
       }
     }
@@ -394,10 +426,10 @@ export class CodeSnippetExtractor extends BaseExtractor {
   }
 
   /**
-   * Count arguments starting from the opening paren, handling nesting and
-   * multi-line argument lists.
+   * Split the arguments starting from the opening paren, handling nesting and
+   * multi-line argument lists. Returns null when the call is not closed.
    */
-  private countArguments(line: string, parenStart: number, lines: string[], lineIdx: number): number | null {
+  private callArguments(line: string, parenStart: number, lines: string[], lineIdx: number): string[] | null {
     let text = line.substring(parenStart);
     let lineOffset = 0;
 
@@ -406,35 +438,44 @@ export class CodeSnippetExtractor extends BaseExtractor {
       text += '\n' + lines[lineIdx + lineOffset];
     }
 
-    if (!this.hasClosingParen(text)) return null;
+    if (!this.hasClosingParen(text)) {
+      return null;
+    }
 
     const inner = this.extractParenContent(text);
-    if (inner === null) return null;
-    if (inner.trim() === '') return 0;
-
-    return this.splitTopLevel(inner, ',').length;
+    return inner === null ? null : this.splitTopLevel(inner, ',');
   }
 
   private hasClosingParen(text: string): boolean {
     let depth = 0;
     for (const ch of text) {
-      if (ch === '(') depth++;
+      if (ch === '(') {
+        depth++;
+      }
       else if (ch === ')') {
         depth--;
-        if (depth === 0) return true;
+        if (depth === 0) {
+          return true;
+        }
       }
     }
     return false;
   }
 
   private extractParenContent(text: string): string | null {
-    if (text[0] !== '(') return null;
+    if (text[0] !== '(') {
+      return null;
+    }
     let depth = 0;
     for (let i = 0; i < text.length; i++) {
-      if (text[i] === '(') depth++;
+      if (text[i] === '(') {
+        depth++;
+      }
       else if (text[i] === ')') {
         depth--;
-        if (depth === 0) return text.substring(1, i);
+        if (depth === 0) {
+          return text.substring(1, i);
+        }
       }
     }
     return null;
@@ -446,20 +487,29 @@ export class CodeSnippetExtractor extends BaseExtractor {
     let current = '';
 
     for (const ch of content) {
-      if ('([{'.includes(ch)) depth++;
-      else if (')]}'.includes(ch)) depth--;
+      if ('([{'.includes(ch)) {
+        depth++;
+      }
+      else if (')]}'.includes(ch)) {
+        depth--;
+      }
 
       if (ch === delimiter && depth === 0) {
         const trimmed = current.trim();
-        if (trimmed) parts.push(trimmed);
+        if (trimmed) {
+          parts.push(trimmed);
+        }
         current = '';
-      } else {
+      }
+      else {
         current += ch;
       }
     }
 
     const trimmed = current.trim();
-    if (trimmed) parts.push(trimmed);
+    if (trimmed) {
+      parts.push(trimmed);
+    }
     return parts;
   }
 
@@ -496,7 +546,8 @@ export class CodeSnippetExtractor extends BaseExtractor {
       // Split "defaultImport, { named }" into default and named parts
       defaultPart = trimmed.substring(0, braceIdx).trim().replace(/,$/, '').trim();
       namedPart = trimmed.substring(braceIdx);
-    } else {
+    }
+    else {
       defaultPart = trimmed;
     }
     const importedSymbols = defaultPart ? [defaultPart.trim()] : [];
@@ -513,7 +564,9 @@ export class CodeSnippetExtractor extends BaseExtractor {
 
   private parseNamedImportList(namedPart: string): string[] {
     const body = namedPart.trim().replace(/^\{/, '').replace(/\}$/, '').trim();
-    if (!body) return [];
+    if (!body) {
+      return [];
+    }
 
     return body
       .split(',')
@@ -521,29 +574,11 @@ export class CodeSnippetExtractor extends BaseExtractor {
       .filter(Boolean);
   }
 
-  private extractArgumentNames(line: string, parenStart: number, lines: string[], lineIdx: number): string[] | undefined {
-    let text = line.substring(parenStart);
-    let lineOffset = 0;
-
-    while (!this.hasClosingParen(text) && lineIdx + lineOffset + 1 < lines.length) {
-      lineOffset++;
-      text += '\n' + lines[lineIdx + lineOffset];
-    }
-
-    if (!this.hasClosingParen(text)) return undefined;
-
-    const inner = this.extractParenContent(text);
-    if (inner === null || inner.trim() === '') return [];
-
-    const parts = this.splitTopLevel(inner, ',');
-    const names = parts.map((part) => this.extractArgumentName(part));
-
-    return names.every((name) => name !== null) ? (names as string[]) : undefined;
-  }
-
   private extractArgumentName(argument: string): string | null {
     const trimmed = argument.trim();
-    if (!trimmed) return null;
+    if (!trimmed) {
+      return null;
+    }
 
     const identifierMatch = trimmed.match(/^(?:\.\.\.)?([a-zA-Z_]\w*)$/);
     return identifierMatch ? identifierMatch[1] : null;
@@ -553,8 +588,10 @@ export class CodeSnippetExtractor extends BaseExtractor {
   // Config key extraction
   // ---------------------------------------------------------------------------
 
-  private extractConfigKeys(content: string, lang: string, blockLine: number, doc: Document): Reference[] {
-    if (lang !== 'javascript' && lang !== 'typescript') return [];
+  private extractConfigKeys(content: string, lang: SupportedSnippetLanguage, blockLine: number, doc: Document): Reference[] {
+    if (lang !== 'javascript' && lang !== 'typescript') {
+      return [];
+    }
 
     const refs: Reference[] = [];
 
@@ -565,10 +602,14 @@ export class CodeSnippetExtractor extends BaseExtractor {
       const typeName = match[1];
       const braceStart = match.index + match[0].length - 1;
       const body = this.extractBraceContent(content, braceStart);
-      if (!body) continue;
+      if (!body) {
+        continue;
+      }
 
       const keys = this.extractObjectKeys(body);
-      if (keys.length === 0) continue;
+      if (keys.length === 0) {
+        continue;
+      }
 
       const lineInBlock = content.substring(0, match.index).split('\n').length - 1;
 
@@ -590,10 +631,14 @@ export class CodeSnippetExtractor extends BaseExtractor {
       const typeName = match[2];
       const braceStart = match.index + match[0].length - 1;
       const body = this.extractBraceContent(content, braceStart);
-      if (!body) continue;
+      if (!body) {
+        continue;
+      }
 
       const keys = this.extractObjectKeys(body);
-      if (keys.length === 0) continue;
+      if (keys.length === 0) {
+        continue;
+      }
 
       const lineInBlock = content.substring(0, match.index).split('\n').length - 1;
 
@@ -615,10 +660,14 @@ export class CodeSnippetExtractor extends BaseExtractor {
   private extractBraceContent(content: string, braceStart: number): string | null {
     let depth = 0;
     for (let i = braceStart; i < content.length; i++) {
-      if (content[i] === '{') depth++;
+      if (content[i] === '{') {
+        depth++;
+      }
       else if (content[i] === '}') {
         depth--;
-        if (depth === 0) return content.substring(braceStart + 1, i);
+        if (depth === 0) {
+          return content.substring(braceStart + 1, i);
+        }
       }
     }
     return null;
@@ -630,14 +679,17 @@ export class CodeSnippetExtractor extends BaseExtractor {
 
     for (const line of body.split('\n')) {
       const trimmed = line.trim();
-      if (!trimmed) continue;
+      if (!trimmed) {
+        continue;
+      }
 
       // Only extract keys at object-literal depth 0
       if (depth === 0) {
         const colonMatch = trimmed.match(/^(\w+)\s*\??:/);
         if (colonMatch) {
           keys.push(colonMatch[1]);
-        } else {
+        }
+        else {
           // Shorthand properties: key, or trailing key
           const shorthandMatch = trimmed.match(/^(\w+)\s*[,}]?\s*$/);
           if (shorthandMatch && !['true', 'false', 'null', 'undefined'].includes(shorthandMatch[1])) {
@@ -647,8 +699,12 @@ export class CodeSnippetExtractor extends BaseExtractor {
       }
 
       for (const ch of trimmed) {
-        if (ch === '{') depth++;
-        else if (ch === '}') depth--;
+        if (ch === '{') {
+          depth++;
+        }
+        else if (ch === '}') {
+          depth--;
+        }
       }
     }
 

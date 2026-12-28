@@ -1,4 +1,5 @@
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { DirectoryValidator } from './directoryValidator.js';
 import type { DocFreshnessConfig, Document, Reference } from '../types.js';
@@ -30,6 +31,14 @@ describe('DirectoryValidator', () => {
     const validator = new DirectoryValidator();
     const results = await validator.validateBatch([makeRef('../src')], doc, config);
     expect(results[0].valid).toBe(true);
+  });
+
+  it('captures both root-relative and document-relative candidates', async () => {
+    const validator = new DirectoryValidator();
+    await expect(validator.getIncrementalInputs([makeRef('src')], doc, config)).resolves.toEqual([
+      { path: path.join(process.cwd(), 'src') },
+      { path: path.join(process.cwd(), 'docs', 'src') },
+    ]);
   });
 
   it('marks missing paths as invalid', async () => {
@@ -77,6 +86,30 @@ describe('DirectoryValidator', () => {
     expect(results[0].valid).toBe(false);
   });
 
+  it.each([
+    ['non-illustrative then illustrative', [false, true]],
+    ['illustrative then non-illustrative', [true, false]],
+  ] as const)('derives cache-hit severity and message from the current reference: %s', async (_case, illustrative) => {
+    const validator = new DirectoryValidator();
+    const noSkipConfig: DocFreshnessConfig = {
+      ...config,
+      rules: { 'directory-structure': { enabled: true, severity: 'warning', skipIllustrative: false } },
+    };
+    const itemPath = 'missing-mixed-cache-path';
+    const results = await validator.validateBatch(
+      illustrative.map((isIllustrative, index) => makeRef(itemPath, { isIllustrative, lineNumber: index + 1 })),
+      doc,
+      noSkipConfig
+    );
+
+    expect(results.map(({ severity, message }) => ({ severity, message }))).toEqual(
+      illustrative.map((isIllustrative) => ({
+        severity: isIllustrative ? 'info' : 'warning',
+        message: isIllustrative ? `Directory/file not found (illustrative): ${itemPath}` : `Directory/file not found: ${itemPath}`,
+      }))
+    );
+  });
+
   it('provides suggestions for similar paths (e.g., case mismatch)', async () => {
     const validator = new DirectoryValidator();
     const results = await validator.validateBatch([makeRef('SRC')], doc, config);
@@ -93,11 +126,68 @@ describe('DirectoryValidator', () => {
     }
   });
 
+  it('reports a missing path as not found when only the root-relative candidate is outside root', async () => {
+    const results = await new DirectoryValidator().validateBatch([makeRef('../src/definitely-missing-dir')], doc, config);
+    expect(results[0].valid).toBe(false);
+    expect(results[0].message).toBe('Directory/file not found: ../src/definitely-missing-dir');
+  });
+
   it('rejects paths that escape project root', async () => {
     const validator = new DirectoryValidator();
     const results = await validator.validateBatch([makeRef('../../../../etc/passwd')], doc, config);
     expect(results[0].valid).toBe(false);
     expect(results[0].message).toContain('escapes project root');
+  });
+
+  it('tries the doc-relative candidate before rethrowing a root-relative permission error', async () => {
+    const rootDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'doc-freshness-directory-eacces-'));
+    try {
+      await fs.promises.mkdir(path.join(rootDir, 'docs', 'src'), { recursive: true });
+      await fs.promises.writeFile(path.join(rootDir, 'docs', 'src', 'index.ts'), '');
+      const permissionError = Object.assign(new Error('permission denied'), { code: 'EACCES' });
+      const realpath = fs.promises.realpath;
+      vi.spyOn(fs.promises, 'realpath').mockImplementation(async (candidate, options) =>
+        String(candidate).startsWith(path.join(rootDir, 'src') + path.sep) ? Promise.reject(permissionError) : realpath(candidate, options)
+      );
+      const guide = makeBaseDoc({ path: 'docs/guide.md' });
+
+      const [found] = await new DirectoryValidator().validateBatch([makeRef('src/index.ts')], guide, { ...config, rootDir });
+      expect(found.valid).toBe(true);
+      await expect(new DirectoryValidator().validateBatch([makeRef('src/missing.ts')], guide, { ...config, rootDir })).rejects.toBe(
+        permissionError
+      );
+    }
+    finally {
+      vi.restoreAllMocks();
+      await fs.promises.rm(rootDir, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects symlinks that resolve outside project root and accepts symlinks inside it', async () => {
+    const tempDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'doc-freshness-directory-symlink-'));
+    const rootDir = path.join(tempDir, 'root');
+    const outsideDir = path.join(tempDir, 'outside');
+    try {
+      await fs.promises.mkdir(path.join(rootDir, 'src'), { recursive: true });
+      await fs.promises.mkdir(outsideDir);
+      await fs.promises.writeFile(path.join(outsideDir, 'secret.txt'), 'outside');
+      await fs.promises.symlink(outsideDir, path.join(rootDir, 'linked'), 'dir');
+      await fs.promises.symlink(path.join(rootDir, 'src'), path.join(rootDir, 'src-link'), 'dir');
+
+      const results = await new DirectoryValidator().validateBatch(
+        [makeRef('linked'), makeRef('linked/secret.txt'), makeRef('linked/secre.txt'), makeRef('src-link')],
+        makeBaseDoc({ path: 'docs/README.md' }),
+        { ...config, rootDir }
+      );
+
+      expect(results.map((result) => result.valid)).toEqual([false, false, false, true]);
+      expect(results[0].message).toContain('escapes project root');
+      expect(results[1].message).toContain('escapes project root');
+      expect(results[2].suggestion).toBeNull();
+    }
+    finally {
+      await fs.promises.rm(tempDir, { recursive: true, force: true });
+    }
   });
 
   it('uses custom illustrative patterns from config', async () => {
@@ -150,6 +240,7 @@ describe('DirectoryValidator', () => {
     };
     const results = await validator.validateBatch([makeRef('ExampleProject/nonexistent-file-zzz.ts')], doc, noSkipConfig);
     expect(results[0].valid).toBe(false);
+    expect(results[0].severity).toBe('info');
     expect(results[0].message).toContain('illustrative');
   });
 
@@ -161,6 +252,7 @@ describe('DirectoryValidator', () => {
     };
     const results = await validator.validateBatch([makeRef('../../../../etc/YourProject')], doc, noSkipConfig);
     expect(results[0].valid).toBe(false);
+    expect(results[0].severity).toBe('info');
     expect(results[0].message).toContain('escapes project root');
   });
 
@@ -213,7 +305,8 @@ describe('DirectoryValidator', () => {
 
       const second = await validator.validateBatch([makeRef('./target.txt')], secondDoc, contextConfig);
       expect(second[0].valid).toBe(false);
-    } finally {
+    }
+    finally {
       await fs.promises.rm(root, { recursive: true, force: true }).catch(() => {});
     }
   });

@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 
-import { Command } from 'commander';
+import { Command, Option } from 'commander';
 import { run } from './runner.js';
 import { loadConfig } from './config/loader.js';
 import { readFileSync, realpathSync } from 'fs';
 import { fileURLToPath } from 'url';
 import { dirname, join, resolve } from 'path';
+import { BUILT_IN_RULE_TYPES } from './config/defaults.js';
 import type { DocFreshnessConfig, ValidationResults } from './types.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -52,7 +53,7 @@ export function createProgram(): Command {
     .description('Check documentation freshness and accuracy for any project')
     .version(packageJson.version)
     .option('-c, --config <path>', 'Path to config file')
-    .option('-r, --reporter <type>', 'Reporter type (console, json, markdown)', 'console')
+    .addOption(new Option('-r, --reporter <type>', 'Reporter type').choices(['console', 'json', 'markdown', 'enhanced']))
     .option('-o, --output <path>', 'Output file path for reports')
     .option('-v, --verbose', 'Enable verbose logging')
     .option('--only <types>', 'Only check specific reference types (comma-separated)')
@@ -85,13 +86,23 @@ export function applyCliOverrides(config: DocFreshnessConfig, options: CLIOption
     config.urlValidation ??= {};
     config.urlValidation.enabled = false;
   }
-  if (options.only) {
-    const types = options.only.split(',');
+  if (options.only !== undefined) {
+    const types = options.only
+      .split(',')
+      .map((type) => type.trim())
+      .filter(Boolean);
     const rules = (config.rules ??= {});
-    for (const [rule, ruleConfig] of Object.entries(rules)) {
-      if (ruleConfig) {
-        ruleConfig.enabled = types.includes(rule);
-      }
+    const selectableRules = new Set<string>([...BUILT_IN_RULE_TYPES, ...Object.keys(config.customValidators ?? {})]);
+    const validRuleTypes = [...selectableRules].join(', ');
+    if (types.length === 0) {
+      throw new Error(`At least one rule type is required. Valid rule types: ${validRuleTypes}`);
+    }
+    const unknownTypes = types.filter((type) => !selectableRules.has(type));
+    if (unknownTypes.length > 0) {
+      throw new Error(`Unknown rule type: ${unknownTypes.join(', ')}. Valid rule types: ${validRuleTypes}`);
+    }
+    for (const rule of new Set([...Object.keys(rules), ...selectableRules])) {
+      (rules[rule] ??= {}).enabled = selectableRules.has(rule) && types.includes(rule);
     }
   }
   if (options.files) {
@@ -131,7 +142,8 @@ export async function runCli(options: CLIOptions, deps: CliDeps = defaultDeps): 
       return 1;
     }
     return 0;
-  } catch (error) {
+  }
+  catch (error) {
     deps.logError('Error:', (error as Error).message);
     if (options.verbose) {
       deps.logError((error as Error).stack);
@@ -140,13 +152,6 @@ export async function runCli(options: CLIOptions, deps: CliDeps = defaultDeps): 
   }
 }
 
-export async function main(argv: string[] = process.argv, deps: CliDeps = defaultDeps): Promise<number> {
-  const options = parseCliOptions(argv);
-  return runCli(options, deps);
-}
-
-// This wrapper keeps the process-exit side effect out of `main` so tests can
-// verify CLI behavior without terminating the Vitest process.
 export async function runAsCli(argv: string[] = process.argv, deps: CliDeps = defaultDeps): Promise<void> {
   const options = parseCliOptions(argv);
   const exitCode = await runCli(options, deps);
@@ -158,7 +163,8 @@ export async function runAsCli(argv: string[] = process.argv, deps: CliDeps = de
 function toRealPath(filePath: string): string {
   try {
     return realpathSync(filePath);
-  } catch {
+  }
+  catch {
     return resolve(filePath);
   }
 }

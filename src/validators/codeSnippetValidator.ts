@@ -1,27 +1,19 @@
 import fs from 'fs';
 import path from 'path';
-import { glob } from 'glob';
+import { SourceIndex } from '../source/sourceIndex.js';
+import type { SourceIndexSnapshot } from '../source/sourceIndex.js';
 import { isIllustrativePath, isIllustrativeSymbol, compilePatterns } from '../utils/illustrativePatterns.js';
 import { findSimilar } from '../utils/similarity.js';
 import { createIllustrativeSkippedResult, getRuleSeverity, severityForIllustrative } from '../utils/validation.js';
-import type { CodeSnippetRuleConfig, DocFreshnessConfig, Document, Reference, SourceFileData, ValidationResult } from '../types.js';
-
-interface FunctionSignature {
-  params: string[];
-  requiredParams: number;
-  filePath: string;
-}
-
-const LANG_EXTENSIONS: Record<string, string> = {
-  ts: 'typescript',
-  tsx: 'typescript',
-  js: 'javascript',
-  jsx: 'javascript',
-  mjs: 'javascript',
-  cjs: 'javascript',
-  py: 'python',
-  go: 'go',
-};
+import type {
+  CodeSnippetRuleConfig,
+  DocFreshnessConfig,
+  Document,
+  FunctionSignature,
+  Reference,
+  SourceFileData,
+  ValidationResult,
+} from '../types.js';
 
 /**
  * Validates code-snippet references extracted from documentation code blocks.
@@ -35,8 +27,11 @@ export class CodeSnippetValidator {
   private sourceFiles: Map<string, SourceFileData> | null = null;
   private functionSignatures: Map<string, FunctionSignature[]> | null = null;
   private interfaceKeys: Map<string, Set<string>> | null = null;
+  private exportsByFile: Map<string, Set<string>> | null = null;
   private customPatterns: RegExp[] = [];
-  private indexBuilt = false;
+
+  constructor();
+  constructor(private readonly index = new SourceIndex()) {}
 
   async validateBatch(references: Reference[], _document: Document, config: DocFreshnessConfig): Promise<ValidationResult[]> {
     await this.buildIndex(config);
@@ -78,46 +73,17 @@ export class CodeSnippetValidator {
   // ---------------------------------------------------------------------------
 
   private async buildIndex(config: DocFreshnessConfig): Promise<void> {
-    if (this.indexBuilt) return;
-    this.indexBuilt = true;
-
-    this.sourceFiles = new Map();
-    this.functionSignatures = new Map();
-    this.interfaceKeys = new Map();
-
-    const rootDir = config.rootDir || process.cwd();
-    const sourcePatterns = config.sourcePatterns || ['**/*.{ts,tsx,js,jsx,py,go}'];
-
-    for (const pattern of sourcePatterns) {
-      try {
-        const files = await glob(pattern, {
-          cwd: rootDir,
-          absolute: true,
-          ignore: ['**/*.test.*', '**/*.spec.*', '**/*.d.ts', '**/node_modules/**', '**/vendor/**', '**/dist/**', '**/build/**'],
-        });
-
-        for (const file of files) {
-          try {
-            const content = await fs.promises.readFile(file, 'utf-8');
-            const relativePath = path.relative(rootDir, file);
-            const lang = this.detectLanguage(file);
-
-            this.sourceFiles.set(relativePath, { content, language: lang });
-            this.indexFunctionSignatures(content, relativePath, lang);
-            this.indexInterfaceDefinitions(content, relativePath, lang);
-          } catch {
-            /* skip unreadable files */
-          }
-        }
-      } catch {
-        /* skip invalid patterns */
-      }
+    if (this.sourceFiles) {
+      return;
     }
+    this.useSnapshot(await this.index.load(config, 'snippet'));
   }
 
-  private detectLanguage(filePath: string): string {
-    const ext = path.extname(filePath).slice(1).toLowerCase();
-    return LANG_EXTENSIONS[ext] || 'javascript';
+  private useSnapshot(snapshot: SourceIndexSnapshot): void {
+    this.sourceFiles = snapshot.snippetFiles;
+    this.functionSignatures = snapshot.functionSignatures;
+    this.interfaceKeys = snapshot.interfaceKeys;
+    this.exportsByFile = snapshot.exportsByFile;
   }
 
   // ---------------------------------------------------------------------------
@@ -220,7 +186,8 @@ export class CodeSnippetValidator {
       try {
         await fs.promises.access(path.join(rootDir, candidate));
         return candidate;
-      } catch {
+      }
+      catch {
         /* continue */
       }
     }
@@ -243,7 +210,8 @@ export class CodeSnippetValidator {
       try {
         await fs.promises.access(path.join(rootDir, candidate));
         return candidate;
-      } catch {
+      }
+      catch {
         /* continue */
       }
     }
@@ -274,80 +242,7 @@ export class CodeSnippetValidator {
   }
 
   private getExportedSymbols(filePath: string): Set<string> {
-    const fileData = this.sourceFiles?.get(filePath);
-    if (!fileData) return new Set();
-
-    const exports = new Set<string>();
-    const content = fileData.content;
-
-    if (fileData.language === 'python') {
-      const defPattern = /^(?:async\s+)?def\s+([A-Za-z_]\w*)\s*\(/gm;
-      let pythonMatch: RegExpExecArray | null;
-      while ((pythonMatch = defPattern.exec(content)) !== null) {
-        if (!pythonMatch[1].startsWith('_')) {
-          exports.add(pythonMatch[1]);
-        }
-      }
-
-      const classPattern = /^class\s+([A-Za-z_]\w*)\b/gm;
-      while ((pythonMatch = classPattern.exec(content)) !== null) {
-        if (!pythonMatch[1].startsWith('_')) {
-          exports.add(pythonMatch[1]);
-        }
-      }
-
-      const assignmentPattern = /^([A-Za-z_]\w*)\s*=/gm;
-      while ((pythonMatch = assignmentPattern.exec(content)) !== null) {
-        if (!pythonMatch[1].startsWith('_')) {
-          exports.add(pythonMatch[1]);
-        }
-      }
-
-      return exports;
-    }
-
-    // export [async] function|class|const|let|var|interface|type|enum Name
-    const directPattern = /export\s+(?:default\s+)?(?:async\s+)?(?:function|class|const|let|var|interface|type|enum)\s+(\w+)/g;
-    let match: RegExpExecArray | null;
-    while ((match = directPattern.exec(content)) !== null) {
-      exports.add(match[1]);
-    }
-
-    // export { Name1, Name2 as Alias }
-    const namedPattern = /export\s*\{([^}]+)\}/g;
-    while ((match = namedPattern.exec(content)) !== null) {
-      for (const item of match[1].split(',')) {
-        const original = item
-          .trim()
-          .split(/\s+as\s+/)[0]
-          .trim();
-        if (original) exports.add(original);
-      }
-    }
-
-    // export default identifier;
-    const defaultPattern = /export\s+default\s+(\w+)\s*[;\n]/g;
-    while ((match = defaultPattern.exec(content)) !== null) {
-      exports.add(match[1]);
-      exports.add('default');
-    }
-
-    const defaultDeclarationPattern = /export\s+default\s+(?:async\s+)?(?:function|class)\b(?:\s+(\w+))?/g;
-    while ((match = defaultDeclarationPattern.exec(content)) !== null) {
-      if (match[1]) exports.add(match[1]);
-      exports.add('default');
-    }
-
-    // module.exports = { name1, name2: value }
-    const cjsPattern = /module\.exports\s*=\s*\{([^}]+)\}/g;
-    while ((match = cjsPattern.exec(content)) !== null) {
-      for (const item of match[1].split(',')) {
-        const name = item.trim().split(/\s*:/)[0].trim();
-        if (name) exports.add(name);
-      }
-    }
-
-    return exports;
+    return this.exportsByFile?.get(filePath) || new Set();
   }
 
   // ---------------------------------------------------------------------------
@@ -357,6 +252,7 @@ export class CodeSnippetValidator {
   private validateFunctionCall(ref: Reference, config: DocFreshnessConfig): ValidationResult {
     const funcName = ref.value;
     const snippetArity = parseInt(ref.linkText || '0', 10);
+    const keywordCount = this.keywordArgumentCount(ref, snippetArity);
 
     if (isIllustrativeSymbol(funcName)) {
       return {
@@ -378,11 +274,20 @@ export class CodeSnippetValidator {
       };
     }
 
+    if (ref.unpacksArguments) {
+      return {
+        reference: ref,
+        valid: true,
+        skipped: true,
+        message: `Function ${funcName} call spreads or unpacks arguments, so its argument count is not checked`,
+      };
+    }
+
     // A call is valid if any signature can accept this many arguments
-    const compatible = signatures.find((sig) => snippetArity >= sig.requiredParams && snippetArity <= sig.params.length);
+    const compatible = signatures.find((sig) => this.acceptsArity(sig, snippetArity, keywordCount));
 
     if (compatible) {
-      const parameterNamesResult = this.validateFunctionParameterNames(ref, compatible, signatures, config);
+      const parameterNamesResult = this.validateFunctionParameterNames(ref, keywordCount, compatible, signatures, config);
       if (parameterNamesResult) {
         return parameterNamesResult;
       }
@@ -394,22 +299,27 @@ export class CodeSnippetValidator {
       };
     }
 
-    const closest = signatures.reduce((prev, curr) => {
-      const prevMid = (prev.requiredParams + prev.params.length) / 2;
-      const currMid = (curr.requiredParams + curr.params.length) / 2;
-      return Math.abs(snippetArity - currMid) < Math.abs(snippetArity - prevMid) ? curr : prev;
-    });
+    const closest = signatures.reduce((prev, curr) =>
+      this.arityDistance(curr, snippetArity, keywordCount) < this.arityDistance(prev, snippetArity, keywordCount) ? curr : prev
+    );
 
+    const maxPositional = this.maxPositional(closest);
     const arityDesc =
-      closest.requiredParams === closest.params.length
-        ? String(closest.params.length)
-        : `${closest.requiredParams}–${closest.params.length}`;
+      closest.restIndex !== undefined
+        ? `at least ${closest.requiredParams}`
+        : closest.requiredParams === maxPositional
+          ? String(maxPositional)
+          : `${closest.requiredParams}–${maxPositional}`;
+    const message =
+      closest.keywordRestIndex !== undefined && closest.restIndex === undefined
+        ? `Function ${funcName} called with ${snippetArity - keywordCount} positional arg(s) but expects ${arityDesc} positional`
+        : `Function ${funcName} called with ${snippetArity} arg(s) but expects ${arityDesc}`;
 
     return {
       reference: ref,
       valid: false,
       severity: getRuleSeverity(config, 'code-snippet', 'warning'),
-      message: `Function ${funcName} called with ${snippetArity} arg(s) but expects ${arityDesc}`,
+      message,
       suggestion: `Current signature: ${funcName}(${closest.params.join(', ')})`,
       foundIn: signatures.map((s) => s.filePath),
     };
@@ -464,131 +374,6 @@ export class CodeSnippetValidator {
     };
   }
 
-  // ---------------------------------------------------------------------------
-  // Signature & interface indexing
-  // ---------------------------------------------------------------------------
-
-  private indexFunctionSignatures(content: string, filePath: string, lang: string): void {
-    if (lang === 'javascript' || lang === 'typescript') {
-      const funcPattern = /(?:export\s+)?(?:async\s+)?function\s+(\w+)\s*\(([^)]*)\)/g;
-      let match: RegExpExecArray | null;
-      while ((match = funcPattern.exec(content)) !== null) {
-        this.addSignature(match[1], match[2], filePath, lang);
-      }
-
-      // Arrow / const functions
-      const arrowPattern = /(?:export\s+)?(?:const|let|var)\s+(\w+)\s*=\s*(?:async\s+)?\(([^)]*)\)[^{;]*=>/g;
-      while ((match = arrowPattern.exec(content)) !== null) {
-        this.addSignature(match[1], match[2], filePath, lang);
-      }
-    }
-
-    if (lang === 'python') {
-      const defPattern = /def\s+(\w+)\s*\(([^)]*)\)/g;
-      let match: RegExpExecArray | null;
-      while ((match = defPattern.exec(content)) !== null) {
-        this.addSignature(match[1], match[2], filePath, lang);
-      }
-    }
-  }
-
-  private addSignature(name: string, paramsStr: string, filePath: string, lang: string): void {
-    const { names, requiredCount } = this.parseParameters(paramsStr, lang);
-
-    let params = names;
-    let required = requiredCount;
-
-    // Strip Python self/cls
-    if (lang === 'python' && params.length > 0 && (params[0] === 'self' || params[0] === 'cls')) {
-      params = params.slice(1);
-      required = Math.max(0, required - 1);
-    }
-
-    const signatures = this.functionSignatures!.get(name) || [];
-    if (signatures.length === 0) {
-      this.functionSignatures!.set(name, signatures);
-    }
-    signatures.push({ params, requiredParams: required, filePath });
-  }
-
-  private parseParameters(paramsStr: string, lang: string): { names: string[]; requiredCount: number } {
-    if (!paramsStr.trim()) return { names: [], requiredCount: 0 };
-
-    const rawParams: string[] = [];
-    let depth = 0;
-    let current = '';
-
-    for (const ch of paramsStr) {
-      if ('(<[{'.includes(ch)) depth++;
-      else if (')>]}'.includes(ch)) depth--;
-
-      if (ch === ',' && depth === 0) {
-        rawParams.push(current.trim());
-        current = '';
-      } else {
-        current += ch;
-      }
-    }
-    if (current.trim()) rawParams.push(current.trim());
-
-    const names: string[] = [];
-    let requiredCount = 0;
-    let seenOptional = false;
-
-    for (const raw of rawParams) {
-      const name = this.extractParamName(raw, lang);
-      if (!name) continue;
-      names.push(name);
-
-      const isOptional = this.isOptionalParam(raw, lang);
-      const isRest = raw.trim().startsWith('...') || raw.trim().startsWith('*');
-
-      if (!isOptional && !isRest && !seenOptional) {
-        requiredCount++;
-      } else {
-        seenOptional = true;
-      }
-    }
-
-    return { names, requiredCount };
-  }
-
-  private extractParamName(raw: string, lang: string): string | null {
-    if (!raw) return null;
-
-    if (lang === 'typescript' || lang === 'javascript') {
-      const match = raw.match(/^(?:\.\.\.)?(\w+)/);
-      return match ? match[1] : null;
-    }
-
-    if (lang === 'python') {
-      const match = raw.match(/^\*{0,2}(\w+)/);
-      return match ? match[1] : null;
-    }
-
-    return null;
-  }
-
-  private isOptionalParam(raw: string, lang: string): boolean {
-    if (raw.trim().startsWith('...') || raw.trim().startsWith('*')) return true;
-
-    if (lang === 'typescript' || lang === 'javascript') {
-      // name? (TS optional marker right after identifier)
-      if (/^\w+\s*\?/.test(raw.trim())) return true;
-    }
-
-    // Default value at top level (= but not =>)
-    let depth = 0;
-    for (let i = 0; i < raw.length; i++) {
-      if ('({[<'.includes(raw[i])) depth++;
-      else if (')}]>'.includes(raw[i])) depth--;
-
-      if (depth === 0 && raw[i] === '=' && raw[i + 1] !== '>') return true;
-    }
-
-    return false;
-  }
-
   private legacyImportSpecifiers(linkText?: string): string[] {
     return linkText
       ? linkText
@@ -601,7 +386,9 @@ export class CodeSnippetValidator {
 
   private extractSpecifiersByPrefix(importSpecifiers: string[], prefix: string): string[] {
     return importSpecifiers.flatMap((specifier) => {
-      if (!specifier.startsWith(prefix)) return [];
+      if (!specifier.startsWith(prefix)) {
+        return [];
+      }
 
       const value = specifier.slice(prefix.length);
       return value ? [value] : [];
@@ -610,6 +397,7 @@ export class CodeSnippetValidator {
 
   private validateFunctionParameterNames(
     ref: Reference,
+    keywordCount: number,
     compatible: FunctionSignature,
     signatures: FunctionSignature[],
     config: DocFreshnessConfig
@@ -621,9 +409,8 @@ export class CodeSnippetValidator {
 
     const compatibleByNames = signatures.find(
       (signature) =>
-        argumentNames.length >= signature.requiredParams &&
-        argumentNames.length <= signature.params.length &&
-        this.parameterNamesMatch(argumentNames, signature.params)
+        this.acceptsArity(signature, argumentNames.length, keywordCount) &&
+        this.parameterNamesMatch(argumentNames.slice(0, Math.max(0, argumentNames.length - keywordCount)), signature)
     );
 
     if (compatibleByNames) {
@@ -640,80 +427,29 @@ export class CodeSnippetValidator {
     };
   }
 
-  private parameterNamesMatch(argumentNames: string[], parameterNames: string[]): boolean {
-    if (argumentNames.length > parameterNames.length) {
-      return false;
-    }
-
-    return argumentNames.every((name, index) => name === parameterNames[index]);
+  /** Custom extractors can set any value; an impossible count is treated as all-positional, the strictest reading. */
+  private keywordArgumentCount(ref: Reference, arity: number): number {
+    const count = ref.keywordArgumentCount;
+    return count !== undefined && Number.isInteger(count) && count >= 0 && count <= arity ? count : 0;
   }
 
-  private indexInterfaceDefinitions(content: string, _filePath: string, lang: string): void {
-    if (lang !== 'typescript') return;
-
-    // interface Name { ... }
-    const ifacePattern = /(?:export\s+)?interface\s+(\w+)(?:\s+extends\s+[\w,\s<>]+)?\s*\{/g;
-    let match: RegExpExecArray | null;
-    while ((match = ifacePattern.exec(content)) !== null) {
-      this.addInterfaceKeys(match[1], content, match.index + match[0].length - 1);
-    }
-
-    // type Name = { ... }
-    const typeObjPattern = /(?:export\s+)?type\s+(\w+)\s*=\s*\{/g;
-    while ((match = typeObjPattern.exec(content)) !== null) {
-      this.addInterfaceKeys(match[1], content, match.index + match[0].length - 1);
-    }
+  private acceptsArity(signature: FunctionSignature, arity: number, keywordCount: number): boolean {
+    return this.arityDistance(signature, arity, keywordCount) === 0;
   }
 
-  private addInterfaceKeys(name: string, content: string, braceStart: number): void {
-    const body = this.extractBraceContent(content, braceStart);
-    if (!body) return;
-
-    const keys = this.extractPropertyKeys(body);
-    if (keys.size === 0) return;
-
-    if (!this.interfaceKeys!.has(name)) {
-      this.interfaceKeys!.set(name, new Set());
-    }
-    for (const key of keys) {
-      this.interfaceKeys!.get(name)!.add(key);
-    }
+  /** How many arguments a call must add or remove to fit the signature; 0 means it fits. */
+  private arityDistance(signature: FunctionSignature, arity: number, keywordCount: number): number {
+    const maxArity = signature.restIndex === undefined && signature.keywordRestIndex === undefined ? signature.params.length : Infinity;
+    return Math.max(signature.requiredParams - arity, arity - maxArity, arity - keywordCount - this.maxPositional(signature), 0);
   }
 
-  private extractBraceContent(content: string, braceStart: number): string | null {
-    let depth = 0;
-    for (let i = braceStart; i < content.length; i++) {
-      if (content[i] === '{') depth++;
-      else if (content[i] === '}') {
-        depth--;
-        if (depth === 0) return content.substring(braceStart + 1, i);
-      }
-    }
-    return null;
+  private maxPositional(signature: FunctionSignature): number {
+    return signature.restIndex === undefined ? (signature.keywordRestIndex ?? signature.params.length) : Infinity;
   }
 
-  private extractPropertyKeys(body: string): Set<string> {
-    const keys = new Set<string>();
-    let depth = 0;
-
-    for (const line of body.split('\n')) {
-      const trimmed = line.trim();
-      if (!trimmed) continue;
-
-      if (depth === 0) {
-        const keyMatch = trimmed.match(/^(?:readonly\s+)?(\w+)\??\s*:/);
-        if (keyMatch) {
-          keys.add(keyMatch[1]);
-        }
-      }
-
-      for (const ch of trimmed) {
-        if (ch === '{') depth++;
-        else if (ch === '}') depth--;
-      }
-    }
-
-    return keys;
+  private parameterNamesMatch(argumentNames: string[], signature: FunctionSignature): boolean {
+    const positionalCount = signature.restIndex ?? signature.keywordRestIndex ?? signature.params.length;
+    return argumentNames.slice(0, positionalCount).every((name, index) => name === signature.params[index]);
   }
 
   // Exposed for testing / integration

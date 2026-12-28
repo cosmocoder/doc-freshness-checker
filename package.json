@@ -38,10 +38,10 @@
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
     "test:types": "tsc --noEmit",
-    "lint": "eslint . --ext .js,.ts",
+    "lint": "eslint .",
     "lint:fix": "npm run lint -- --fix",
-    "prettier": "prettier --write src/",
-    "prettier:ci": "prettier --check src/",
+    "prettier": "prettier --write .",
+    "prettier:ci": "prettier --check .",
     "docs:check": "node dist/cli.js",
     "docs:check:json": "node dist/cli.js --reporter json --output reports/doc-freshness.json",
     "prepare": "husky",
@@ -60,36 +60,39 @@
     "devops"
   ],
   "engines": {
-    "node": ">=22.19.0"
+    "node": ">=24.16.0",
+    "npm": ">=11"
+  },
+  "volta": {
+    "node": "24.16.0",
+    "npm": "11.12.1"
   },
   "engine-strict": true,
   "dependencies": {
-    "commander": "14.0.3",
+    "commander": "15.1.0",
     "fastembed": "2.1.0",
-    "glob": "13.0.6",
-    "semver": "7.7.4"
+    "semver": "7.8.6"
   },
   "devDependencies": {
-    "@commitlint/cli": "20.5.0",
-    "@commitlint/config-conventional": "20.5.0",
+    "@commitlint/cli": "21.3.0",
+    "@commitlint/config-conventional": "21.3.0",
     "@eslint/js": "10.0.1",
-    "@types/node": "25.5.0",
+    "@types/node": "24.19.5",
     "@semantic-release/commit-analyzer": "13.0.1",
-    "@semantic-release/github": "12.0.6",
-    "@semantic-release/npm": "13.1.5",
-    "@semantic-release/release-notes-generator": "14.1.0",
-    "@types/semver": "7.7.1",
-    "@vitest/coverage-v8": "4.1.2",
-    "eslint": "9.39.2",
-    "globals": "17.4.0",
+    "@semantic-release/github": "12.0.11",
+    "@semantic-release/npm": "13.2.0",
+    "@semantic-release/release-notes-generator": "14.1.1",
+    "@types/semver": "7.8.0",
+    "@vitest/coverage-v8": "5.1.2",
+    "eslint": "10.17.0",
+    "globals": "17.15.1",
     "husky": "9.1.7",
-    "jiti": "2.6.1",
-    "lint-staged": "16.4.0",
-    "prettier": "3.8.1",
+    "lint-staged": "17.7.1",
+    "prettier": "3.10.3",
+    "prettier-plugin-brace-style": "0.10.4",
     "typescript": "5.9.3",
-    "typescript-eslint": "8.57.2",
-    "vitest": "4.1.2",
-    "vitest-fetch-mock": "0.4.5"
+    "typescript-eslint": "8.76.0",
+    "vitest": "5.1.2"
   },
   "publishConfig": {
     "access": "public",

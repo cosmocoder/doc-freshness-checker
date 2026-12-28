@@ -2,8 +2,9 @@ import fs from 'fs';
 import path from 'path';
 import { findSimilar } from '../utils/similarity.js';
 import { isIllustrativePath, compilePatterns } from '../utils/illustrativePatterns.js';
-import { isWithinRoot, resolveDocumentDir, resolveProjectRoot } from '../utils/pathSecurity.js';
+import { isWithinRoot, locateRealPath, resolveDocumentDir, resolveProjectRoot } from '../utils/pathSecurity.js';
 import { createIllustrativeSkippedResult, getRuleSeverity, severityForIllustrative } from '../utils/validation.js';
+import type { IncrementalInput } from './incrementalInputs.js';
 import type { DocFreshnessConfig, Document, Reference, ValidationResult } from '../types.js';
 
 /**
@@ -18,6 +19,27 @@ export class FileValidator {
     this.customPatterns = [];
   }
 
+  /** @internal */
+  async getIncrementalInputs(references: Reference[], document: Document, config: DocFreshnessConfig): Promise<IncrementalInput[]> {
+    return references.flatMap((reference) => {
+      const { resolvedPath, rootDir } = this.resolveReferencePath(reference, document, config);
+      return isWithinRoot(resolvedPath, rootDir) ? [{ path: resolvedPath }] : [];
+    });
+  }
+
+  private resolveReferencePath(
+    reference: Reference,
+    document: Document,
+    config: DocFreshnessConfig
+  ): { resolvedPath: string; rootDir: string; docDir: string } {
+    const rootDir = resolveProjectRoot(config.rootDir);
+    const docDir = resolveDocumentDir(rootDir, document.path);
+    const resolvedPath = path.normalize(
+      path.isAbsolute(reference.value) ? path.resolve(reference.value) : path.resolve(docDir, reference.value)
+    );
+    return { resolvedPath, rootDir, docDir };
+  }
+
   /**
    * Initialize custom illustrative patterns from config
    */
@@ -29,8 +51,6 @@ export class FileValidator {
   async validateBatch(references: Reference[], document: Document, config: DocFreshnessConfig): Promise<ValidationResult[]> {
     this.initCustomPatterns(config);
     const results: ValidationResult[] = [];
-    const rootDir = resolveProjectRoot(config.rootDir);
-    const docDir = resolveDocumentDir(rootDir, document.path);
     const skipIllustrative = config.rules?.['file-path']?.skipIllustrative !== false;
 
     for (const ref of references) {
@@ -42,7 +62,8 @@ export class FileValidator {
         continue;
       }
 
-      const result = await this.validateReference(ref, docDir, rootDir, config, illustrative);
+      const { resolvedPath, rootDir, docDir } = this.resolveReferencePath(ref, document, config);
+      const result = await this.validateReference(ref, resolvedPath, docDir, rootDir, config, illustrative);
       results.push(result);
     }
 
@@ -51,25 +72,17 @@ export class FileValidator {
 
   private async validateReference(
     ref: Reference,
+    resolvedPath: string,
     docDir: string,
     rootDir: string,
     config: DocFreshnessConfig,
     isIllustrative: boolean = false
   ): Promise<ValidationResult> {
-    // Handle both relative and absolute paths
-    let resolvedPath: string;
-    if (path.isAbsolute(ref.value)) {
-      resolvedPath = path.resolve(ref.value);
-    } else {
-      resolvedPath = path.resolve(docDir, ref.value);
-    }
-
-    // Normalize path
-    resolvedPath = path.normalize(resolvedPath);
     const baseSeverity = getRuleSeverity(config, 'file-path', 'error');
 
     // Prevent probing files outside the configured project root
-    if (!isWithinRoot(resolvedPath, rootDir)) {
+    const location = isWithinRoot(resolvedPath, rootDir) ? await locateRealPath(resolvedPath, rootDir) : 'outside';
+    if (location === 'outside') {
       return {
         reference: ref,
         valid: false,
@@ -80,41 +93,33 @@ export class FileValidator {
       };
     }
 
-    try {
-      await fs.promises.access(resolvedPath);
+    if (location === 'inside') {
       return {
         reference: ref,
         valid: true,
         resolvedPath,
       };
-    } catch {
-      // File doesn't exist - try to find similar files
-      const suggestion = await this.findSuggestion(ref.value, docDir, rootDir);
-
-      // Reduce severity for illustrative paths that weren't skipped
-      return {
-        reference: ref,
-        valid: false,
-        severity: severityForIllustrative(isIllustrative, baseSeverity),
-        message: isIllustrative ? `File not found (illustrative): ${ref.value}` : `File not found: ${ref.value}`,
-        suggestion: suggestion ? `Did you mean: ${suggestion}?` : null,
-        resolvedPath,
-      };
     }
+
+    // File doesn't exist - try to find similar files
+    const suggestion = await this.findSuggestion(ref.value, docDir, rootDir);
+
+    // Reduce severity for illustrative paths that weren't skipped
+    return {
+      reference: ref,
+      valid: false,
+      severity: severityForIllustrative(isIllustrative, baseSeverity),
+      message: isIllustrative ? `File not found (illustrative): ${ref.value}` : `File not found: ${ref.value}`,
+      suggestion: suggestion ? `Did you mean: ${suggestion}?` : null,
+      resolvedPath,
+    };
   }
 
   private async findSuggestion(refPath: string, docDir: string, rootDir: string): Promise<string | null> {
     const dir = path.dirname(path.resolve(docDir, refPath));
     const fileName = path.basename(refPath);
 
-    if (!isWithinRoot(dir, rootDir)) {
-      return null;
-    }
-
-    // Check if directory exists
-    try {
-      await fs.promises.access(dir);
-    } catch {
+    if (!isWithinRoot(dir, rootDir) || (await locateRealPath(dir, rootDir)) !== 'inside') {
       return null;
     }
 
@@ -123,7 +128,8 @@ export class FileValidator {
       try {
         const files = await fs.promises.readdir(dir);
         this.directoryCache.set(dir, files);
-      } catch {
+      }
+      catch {
         return null;
       }
     }

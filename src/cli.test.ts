@@ -2,7 +2,9 @@ import { mkdtemp, symlink, rm } from 'fs/promises';
 import { tmpdir } from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { applyCliOverrides, isDirectCliInvocation, main, parseCliOptions, runAsCli, runCli, type CLIOptions } from './cli.js';
+import { applyCliOverrides, createProgram, isDirectCliInvocation, parseCliOptions, runAsCli, runCli, type CLIOptions } from './cli.js';
+import { BUILT_IN_RULE_TYPES, DEFAULT_CONFIG } from './config/defaults.js';
+import { run } from './runner.js';
 import type { DocFreshnessConfig, ValidationResults } from './types.js';
 
 afterEach(() => {
@@ -22,20 +24,25 @@ function makeConfig(): DocFreshnessConfig {
   };
 }
 
-function makeResults(errors: number): ValidationResults {
+function makeResults(errors: number, info: number = 0): ValidationResults {
   return {
     documents: [],
     summary: {
-      total: 0,
+      total: errors + info,
       valid: 0,
       errors,
       warnings: 0,
+      info,
       skipped: 0,
     },
   };
 }
 
 describe('CLI option parsing', () => {
+  it('leaves reporter unset when the flag is absent', () => {
+    expect(parseCliOptions(['node', 'doc-freshness']).reporter).toBeUndefined();
+  });
+
   it('parses supported flags and values', () => {
     const options = parseCliOptions([
       'node',
@@ -56,9 +63,77 @@ describe('CLI option parsing', () => {
     expect(options.cache).toBe(false);
     expect(options.vectorSearch).toBe(true);
   });
+
+  it('lists and validates every reporter choice', () => {
+    const program = createProgram()
+      .exitOverride()
+      .configureOutput({ writeErr: () => {} });
+
+    expect(program.helpInformation().replace(/\s+/g, ' ')).toContain('Reporter type (choices: "console", "json", "markdown", "enhanced")');
+    expect(() => program.parse(['node', 'doc-freshness', '--reporter', 'bogus'])).toThrow(
+      'Allowed choices are console, json, markdown, enhanced'
+    );
+  });
 });
 
 describe('applyCliOverrides', () => {
+  it('selects built-in and configured custom rules', () => {
+    const config = structuredClone(DEFAULT_CONFIG);
+    delete config.rules!['code-snippet'];
+    config.rules!.custom = { enabled: false };
+    const validator = {
+      async validateBatch() {
+        return [];
+      },
+    };
+    config.customValidators!.custom = validator;
+    config.customValidators!.validatorOnly = validator;
+
+    applyCliOverrides(config, { only: 'file-path,custom,validatorOnly' });
+
+    for (const rule of BUILT_IN_RULE_TYPES) {
+      expect(config.rules?.[rule]?.enabled).toBe(rule === 'file-path');
+    }
+    expect(config.rules!.custom!.enabled).toBe(true);
+    expect(config.rules!.validatorOnly!.enabled).toBe(true);
+  });
+
+  it('rejects stale configured rule keys without changing rule selection', () => {
+    const config = structuredClone(DEFAULT_CONFIG);
+    config.rules!.filepath = { enabled: true };
+    const initialRules = structuredClone(config.rules);
+
+    expect(() => applyCliOverrides(config, { only: 'filepath' })).toThrow(
+      `Unknown rule type: filepath. Valid rule types: ${BUILT_IN_RULE_TYPES.join(', ')}`
+    );
+    expect(config.rules).toEqual(initialRules);
+  });
+
+  it.each([
+    ['file-path,', ['file-path']],
+    ['file-path,,version', ['file-path', 'version']],
+    ['file-path, version', ['file-path', 'version']],
+    [' file-path ', ['file-path']],
+  ])('normalizes --only value %j', (only, enabledRules) => {
+    const config = structuredClone(DEFAULT_CONFIG);
+
+    applyCliOverrides(config, { only });
+
+    for (const rule of BUILT_IN_RULE_TYPES) {
+      expect(config.rules?.[rule]?.enabled).toBe(enabledRules.includes(rule));
+    }
+  });
+
+  it.each(['', ', ,'])('rejects empty --only selection %j without changing rule selection', (only) => {
+    const config = structuredClone(DEFAULT_CONFIG);
+    const initialRules = structuredClone(config.rules);
+
+    expect(() => applyCliOverrides(config, { only })).toThrow(
+      `At least one rule type is required. Valid rule types: ${BUILT_IN_RULE_TYPES.join(', ')}`
+    );
+    expect(config.rules).toEqual(initialRules);
+  });
+
   it('applies all overrideable CLI options to config', () => {
     const config = makeConfig();
     const options: CLIOptions = {
@@ -98,8 +173,24 @@ describe('applyCliOverrides', () => {
 });
 
 describe('runCli', () => {
-  it('returns 0 on successful run with no errors', async () => {
-    const loadConfigMock = vi.fn().mockResolvedValue(makeConfig());
+  it('returns 1 with the original path when an explicit config is missing', async () => {
+    const tempDir = await mkdtemp(path.join(tmpdir(), 'doc-freshness-missing-'));
+    const missingConfig = path.join(tempDir, 'missing.json');
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      const exitCode = await runCli({ config: missingConfig });
+
+      expect(exitCode).toBe(1);
+      expect(errorSpy).toHaveBeenCalledWith('Error:', expect.stringContaining(missingConfig));
+    }
+    finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('does not override the configured reporter when options omit reporter', async () => {
+    const loadConfigMock = vi.fn().mockResolvedValue({ ...makeConfig(), reporters: ['json'] });
     const runMock = vi.fn().mockResolvedValue(makeResults(0));
     const logErrorMock = vi.fn();
 
@@ -115,6 +206,7 @@ describe('runCli', () => {
     expect(exitCode).toBe(0);
     expect(loadConfigMock).toHaveBeenCalledWith('doc-freshness.config.ts');
     expect(runMock).toHaveBeenCalledTimes(1);
+    expect(runMock).toHaveBeenCalledWith(expect.objectContaining({ reporters: ['json'] }));
     expect(logErrorMock).not.toHaveBeenCalled();
   });
 
@@ -129,6 +221,37 @@ describe('runCli', () => {
     );
 
     expect(exitCode).toBe(1);
+  });
+
+  it('returns 1 without running validation for an unknown rule type', async () => {
+    const runMock = vi.fn();
+    const logErrorMock = vi.fn();
+
+    const exitCode = await runCli(
+      { only: 'filepath' },
+      {
+        loadConfig: vi.fn().mockResolvedValue(makeConfig()),
+        run: runMock,
+        logError: logErrorMock,
+      }
+    );
+
+    expect(exitCode).toBe(1);
+    expect(runMock).not.toHaveBeenCalled();
+    expect(logErrorMock).toHaveBeenCalledWith('Error:', `Unknown rule type: filepath. Valid rule types: ${BUILT_IN_RULE_TYPES.join(', ')}`);
+  });
+
+  it('returns 0 when validation reports only info findings', async () => {
+    const exitCode = await runCli(
+      {},
+      {
+        loadConfig: vi.fn().mockResolvedValue(makeConfig()),
+        run: vi.fn().mockResolvedValue(makeResults(0, 2)),
+        logError: vi.fn(),
+      }
+    );
+
+    expect(exitCode).toBe(0);
   });
 
   it('returns 1 and logs error details on exception', async () => {
@@ -148,26 +271,39 @@ describe('runCli', () => {
     expect(logErrorMock).toHaveBeenCalledWith('Error:', 'boom');
     expect(logErrorMock).toHaveBeenCalledWith(thrown.stack);
   });
-});
 
-describe('main', () => {
-  it('parses argv and applies options before running', async () => {
-    const runMock = vi.fn().mockResolvedValue(makeResults(0));
-    const deps = {
-      loadConfig: vi.fn().mockResolvedValue(makeConfig()),
-      run: runMock,
-      logError: vi.fn(),
-    };
+  it('returns 1 when the runtime fails', async () => {
+    const logErrorMock = vi.fn();
 
-    const exitCode = await main(['node', 'doc-freshness', '--reporter', 'json', '--no-cache'], deps);
-
-    expect(exitCode).toBe(0);
-    expect(runMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        reporters: ['json'],
-        cache: { enabled: false },
-      })
+    const exitCode = await runCli(
+      {},
+      {
+        loadConfig: vi.fn().mockResolvedValue(makeConfig()),
+        run: vi.fn().mockRejectedValue(new Error('validator crashed')),
+        logError: logErrorMock,
+      }
     );
+
+    expect(exitCode).toBe(1);
+    expect(logErrorMock).toHaveBeenCalledWith('Error:', 'validator crashed');
+  });
+
+  it('returns 1 when the effective config has invalid numeric settings', async () => {
+    const config = makeConfig();
+    config.urlValidation!.concurrency = 0;
+    const logErrorMock = vi.fn();
+
+    const exitCode = await runCli(
+      {},
+      {
+        loadConfig: vi.fn().mockResolvedValue(config),
+        run,
+        logError: logErrorMock,
+      }
+    );
+
+    expect(exitCode).toBe(1);
+    expect(logErrorMock).toHaveBeenCalledWith('Error:', 'urlValidation.concurrency must be a positive integer');
   });
 });
 
@@ -212,7 +348,8 @@ describe('isDirectCliInvocation', () => {
 
     try {
       expect(isDirectCliInvocation(['node', linkPath])).toBe(true);
-    } finally {
+    }
+    finally {
       await rm(tempDir, { recursive: true, force: true });
     }
   });

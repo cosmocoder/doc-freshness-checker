@@ -34,7 +34,6 @@ export { GraphBuilder } from './graph/graphBuilder.js';
 export { GitChangeTracker } from './git/changeTracker.js';
 export { CacheManager } from './cache/cacheManager.js';
 export { FreshnessScorer } from './scoring/freshnessScorer.js';
-export { Plugin } from './plugins/plugin.js';
 export { IncrementalChecker } from './utils/incremental.js';
 export { VectorSearch } from './semantic/vectorSearch.js';
 
@@ -55,7 +54,6 @@ export type {
   RulesConfig,
   UrlValidationConfig,
   GraphConfig,
-  GitConfig,
   FreshnessScoringConfig,
   FreshnessScoringWeights,
   FreshnessScoringThresholds,
@@ -73,7 +71,10 @@ export type {
   SymbolLocation,
   SourceFileData,
   CodeFile,
+  SupportedLanguage,
+  SupportedSnippetLanguage,
   CodeSnippetRuleConfig,
   BaseExtractor as BaseExtractorType,
+  Extractor,
   BaseValidator,
 } from './types.js';

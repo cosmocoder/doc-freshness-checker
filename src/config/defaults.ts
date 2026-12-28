@@ -1,9 +1,38 @@
-import type { DocFreshnessConfig } from '../types.js';
+import type {
+  DocFreshnessConfig,
+  ReporterType,
+  FreshnessScoringConfig,
+  FreshnessScoringThresholds,
+  FreshnessScoringWeights,
+  UrlValidationConfig,
+} from '../types.js';
+
+type DefaultConfig = DocFreshnessConfig & {
+  urlValidation: Required<UrlValidationConfig>;
+  freshnessScoring: FreshnessScoringConfig & {
+    weights: Required<FreshnessScoringWeights>;
+    thresholds: Required<FreshnessScoringThresholds>;
+  };
+};
+
+export const BUILT_IN_RULE_TYPES = [
+  'file-path',
+  'external-url',
+  'version',
+  'directory-structure',
+  'code-pattern',
+  'code-snippet',
+  'dependency',
+] as const;
+
+export type BuiltInRuleType = (typeof BUILT_IN_RULE_TYPES)[number];
+
+export const FILE_REPORTER_TYPES: ReadonlySet<ReporterType> = new Set(['json', 'markdown', 'enhanced']);
 
 /**
  * Default configuration values for Documentation Freshness Checker
  */
-export const DEFAULT_CONFIG: DocFreshnessConfig = {
+export const DEFAULT_CONFIG: DefaultConfig = {
   // Root directory for resolving paths (defaults to process.cwd())
   rootDir: process.cwd(),
 
@@ -57,7 +86,6 @@ export const DEFAULT_CONFIG: DocFreshnessConfig = {
     version: {
       enabled: true,
       severity: 'warning',
-      allowMinorDrift: true,
     },
     'directory-structure': {
       enabled: true,
@@ -77,6 +105,10 @@ export const DEFAULT_CONFIG: DocFreshnessConfig = {
       enabled: true,
       severity: 'warning',
     },
+    'code-snippet': {
+      enabled: true,
+      severity: 'warning',
+    },
     dependency: {
       enabled: true,
       severity: 'info',
@@ -85,12 +117,6 @@ export const DEFAULT_CONFIG: DocFreshnessConfig = {
 
   // Reporter configuration
   reporters: ['console'],
-
-  // Output directory for reports
-  outputDir: '.doc-freshness-reports',
-
-  // Ignore patterns (regex strings)
-  ignorePatterns: [],
 
   // Custom extractors (advanced)
   customExtractors: [],
@@ -102,14 +128,6 @@ export const DEFAULT_CONFIG: DocFreshnessConfig = {
   graph: {
     enabled: true,
     cacheDir: '.doc-freshness-cache',
-    cacheMaxAge: 24 * 60 * 60 * 1000, // 24 hours for non-git repos
-  },
-
-  // Git integration settings
-  git: {
-    enabled: true, // Auto-detected
-    trackChanges: true, // Enable incremental checking
-    changeWindow: 7, // Days to look back for changes
   },
 
   // Freshness scoring settings
@@ -132,16 +150,13 @@ export const DEFAULT_CONFIG: DocFreshnessConfig = {
   // Vector search settings (optional, requires fastembed package)
   vectorSearch: {
     enabled: false, // Disabled by default
-    similarityThreshold: 0.3, // Lower = stricter matching
-    indexCodeComments: true,
-    indexDocstrings: true,
+    similarityThreshold: 0.3, // Higher = stricter: doc sections need a closer code match, so more mismatches are reported
   },
 
   // Cache settings
   cache: {
     enabled: true,
     dir: '.doc-freshness-cache',
-    maxAge: 24 * 60 * 60 * 1000,
   },
 
   // Incremental checking (only check changed files)

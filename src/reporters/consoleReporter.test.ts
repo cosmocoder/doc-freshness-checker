@@ -1,6 +1,13 @@
-import { ConsoleReporter } from './consoleReporter.js';
-import type { ProjectScores, ValidationResults, VectorMismatch } from '../types.js';
 import { captureConsoleLog } from '../test-utils/console.js';
+import type { ProjectScores, ValidationResults, VectorMismatch } from '../types.js';
+import { ConsoleReporter } from './consoleReporter.js';
+
+const score = (document: string, totalScore: number, grade: ProjectScores['projectGrade']) => ({
+  document,
+  totalScore,
+  factors: { referenceValidity: totalScore, gitTimeDelta: totalScore, codeChangeFrequency: totalScore, symbolCoverage: totalScore },
+  grade,
+});
 
 describe('ConsoleReporter', () => {
   const reporter = new ConsoleReporter();
@@ -28,10 +35,16 @@ describe('ConsoleReporter', () => {
             severity: 'warning',
             message: 'URL returned 404',
           },
+          {
+            reference: { type: 'dependency', value: 'missing-pkg', lineNumber: 30, raw: 'missing-pkg', sourceFile: 'api.md' },
+            valid: false,
+            severity: 'info',
+            message: 'Package not found',
+          },
         ],
       },
     ],
-    summary: { total: 5, valid: 3, errors: 1, warnings: 1, skipped: 0 },
+    summary: { total: 6, valid: 3, errors: 1, warnings: 1, info: 1, skipped: 0 },
   };
 
   it('generate() logs summary and "up to date" for clean results', () => {
@@ -39,16 +52,19 @@ describe('ConsoleReporter', () => {
     reporter.generate(cleanResults);
     const output = spy.mock.calls.flat().join('\n');
     expect(output).toContain('Valid: 5');
+    expect(output).toContain('Info: 0');
     expect(output).toContain('up to date');
   });
 
-  it('generate() logs issues with error and warning icons', () => {
+  it('generate() logs error, warning, and info findings distinctly', () => {
     const spy = captureConsoleLog();
     reporter.generate(resultsWithIssues);
     const output = spy.mock.calls.flat().join('\n');
     expect(output).toContain('File not found');
     expect(output).toContain('missing.tsx');
     expect(output).toContain('URL returned 404');
+    expect(output).toContain('Info: 1');
+    expect(output).toContain('ℹ️ Line 30: Package not found');
     expect(output).toContain('Line 10');
     expect(output).toContain('Line 20');
   });
@@ -86,34 +102,10 @@ describe('ConsoleReporter', () => {
     const scores: ProjectScores = {
       projectScore: 70,
       projectGrade: 'C',
-      documents: [
-        {
-          document: 'a.md',
-          totalScore: 95,
-          factors: { referenceValidity: 100, gitTimeDelta: 90, codeChangeFrequency: 90, symbolCoverage: 90 },
-          grade: 'A',
-        },
-        {
-          document: 'b.md',
-          totalScore: 85,
-          factors: { referenceValidity: 90, gitTimeDelta: 80, codeChangeFrequency: 80, symbolCoverage: 80 },
-          grade: 'B',
-        },
-        {
-          document: 'c.md',
-          totalScore: 75,
-          factors: { referenceValidity: 80, gitTimeDelta: 70, codeChangeFrequency: 70, symbolCoverage: 70 },
-          grade: 'C',
-        },
-        {
-          document: 'd.md',
-          totalScore: 50,
-          factors: { referenceValidity: 50, gitTimeDelta: 50, codeChangeFrequency: 50, symbolCoverage: 50 },
-          grade: 'F',
-        },
-      ],
+      documents: [score('a.md', 95, 'A'), score('b.md', 85, 'B'), score('c.md', 75, 'C'), score('d.md', 50, 'F')],
       summary: { total: 4, gradeA: 1, gradeB: 1, gradeC: 1, gradeD: 0, gradeF: 1 },
     };
+
     reporter.generateWithScores(cleanResults, scores);
     const output = spy.mock.calls.flat().join('\n');
     expect(output).toContain('🟢');
@@ -121,8 +113,7 @@ describe('ConsoleReporter', () => {
     expect(output).toContain('🟠');
     expect(output).toContain('🔴');
   });
-
-  it('generateWithScores() shows vector mismatches when present', () => {
+  it('generate() shows vector mismatches when present', () => {
     const spy = captureConsoleLog();
     const mismatches: VectorMismatch[] = [
       {
@@ -135,13 +126,17 @@ describe('ConsoleReporter', () => {
       },
     ];
     const results: ValidationResults = { ...cleanResults, vectorMismatches: mismatches };
-    reporter.generateWithScores(results, null);
+    reporter.generate(results);
     const output = spy.mock.calls.flat().join('\n');
     expect(output).toContain('Semantic Analysis');
+    expect(output).toContain('Found 1 potential semantic mismatches');
     expect(output).toContain('docs/api.md');
     expect(output).toContain('Auth API');
     expect(output).toContain('src/db.ts');
     expect(output).toContain('20.0%');
+    expect(output).not.toContain('up to date');
+    expect(output).toContain('Skipped: 0\n\n🔍 Semantic Analysis');
+    expect(output.match(/docs\/api\.md/g)).toHaveLength(1);
   });
 
   it('generateVectorMismatches handles mismatches without bestMatch', () => {
@@ -157,9 +152,33 @@ describe('ConsoleReporter', () => {
       },
     ];
     const results: ValidationResults = { ...cleanResults, vectorMismatches: mismatches };
-    reporter.generateWithScores(results, null);
+    reporter.generateWithScores(results, {
+      projectScore: 100,
+      projectGrade: 'A',
+      documents: [],
+      summary: { total: 0, gradeA: 0, gradeB: 0, gradeC: 0, gradeD: 0, gradeF: 0 },
+    });
     const output = spy.mock.calls.flat().join('\n');
+    expect(output.indexOf('Documentation Freshness Report')).toBeLessThan(output.indexOf('Freshness Scores'));
+    expect(output.indexOf('Freshness Scores')).toBeLessThan(output.indexOf('Semantic Analysis'));
     expect(output).toContain('docs/guide.md');
-    expect(output).not.toContain('Best match:');
+    expect(output).toContain('Best match: -');
+    expect(output.match(/docs\/guide\.md/g)).toHaveLength(1);
+  });
+
+  it('emits completed chunks before a later rendering error', () => {
+    const summary = {
+      get total(): number {
+        throw new Error('summary failed');
+      },
+      valid: 0,
+      errors: 0,
+      warnings: 0,
+      skipped: 0,
+    };
+    const log = captureConsoleLog();
+
+    expect(() => new ConsoleReporter().generate({ documents: [], summary })).toThrow('summary failed');
+    expect(log.mock.calls).toEqual([['\n📚 Documentation Freshness Report\n'], ['━'.repeat(50)], ['\n📊 Summary:']]);
   });
 });

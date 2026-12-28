@@ -1,9 +1,9 @@
 import fs from 'fs';
 import path from 'path';
-import crypto from 'crypto';
-import { pathToFileURL } from 'url';
 import { createRequire } from 'module';
+import { loadESMConfig } from './esm-loader.js';
 import { DEFAULT_CONFIG } from './defaults.js';
+import { isPlainObject, validateConfig } from './validateConfig.js';
 import type { DocFreshnessConfig } from '../types.js';
 
 export { DEFAULT_CONFIG };
@@ -16,7 +16,6 @@ const MANIFEST_CANDIDATES = ['package.json', 'requirements.txt', 'pyproject.toml
 const SOURCE_EXTENSIONS = ['.ts', '.tsx', '.js', '.jsx', '.py', '.go', '.rs', '.java'];
 const SOURCE_GLOB = `**/*.{${SOURCE_EXTENSIONS.map((ext) => ext.slice(1)).join(',')}}`;
 const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'build', 'coverage', '.next', '.nuxt', '__pycache__', 'vendor', 'target']);
-
 /**
  * Load and merge configuration
  */
@@ -26,70 +25,30 @@ export async function loadConfig(configPath?: string): Promise<DocFreshnessConfi
   if (!configFile) {
     // Note: We can't check verbose here as config isn't loaded yet
     // This message will only show in verbose mode from the runner
-    return await autoDetectConfig({ ...DEFAULT_CONFIG, _noConfigFile: true });
+    return await autoDetectConfig(mergeConfig(DEFAULT_CONFIG, { _noConfigFile: true }));
   }
 
   const fullPath = path.resolve(process.cwd(), configFile);
   const extension = path.extname(configFile).toLowerCase();
 
-  try {
-    let userConfig: DocFreshnessConfig;
+  let userConfig: DocFreshnessConfig;
 
-    if (extension === '.json') {
-      const content = await fs.promises.readFile(fullPath, 'utf-8');
-      userConfig = JSON.parse(content);
-    } else if (extension === '.cjs') {
-      userConfig = loadCjsConfig(fullPath);
-    } else {
-      const content = await fs.promises.readFile(fullPath, 'utf-8');
-      userConfig = detectModuleType(content, fullPath) ? await loadESMConfig(content, fullPath) : loadCjsConfig(fullPath);
-    }
-
-    const merged = mergeConfig(DEFAULT_CONFIG, userConfig);
-    merged._configFile = configFile;
-    return await autoDetectConfig(merged);
-  } catch (error) {
-    const err = error as NodeJS.ErrnoException;
-    if (err.code === 'ENOENT' || err.code === 'ERR_MODULE_NOT_FOUND') {
-      console.log('Config file not found, using defaults');
-      return await autoDetectConfig({ ...DEFAULT_CONFIG, _noConfigFile: true });
-    }
-    throw error;
+  if (extension === '.json') {
+    const content = await fs.promises.readFile(fullPath, 'utf-8');
+    userConfig = JSON.parse(content);
   }
-}
-
-/**
- * Load ESM config file via dynamic import with a temp .mjs file
- * to avoid the Node.js MODULE_TYPELESS_PACKAGE_JSON warning.
- */
-async function loadESMConfig(content: string, filePath: string): Promise<DocFreshnessConfig> {
-  const transformedContent = transformConfigContent(content);
-
-  const tempDir = path.join(path.dirname(filePath), '.doc-freshness-cache');
-  const tempFile = path.join(tempDir, `temp-config-${Date.now()}-${crypto.randomUUID()}.mjs`);
-
-  try {
-    await fs.promises.mkdir(tempDir, { recursive: true });
-    await fs.promises.writeFile(tempFile, transformedContent, 'utf-8');
-
-    const configUrl = pathToFileURL(tempFile).href;
-    const module = await import(configUrl);
-
-    return module.default || module;
-  } finally {
-    await fs.promises.unlink(tempFile).catch(() => {});
+  else if (extension === '.cjs') {
+    userConfig = loadCjsConfig(fullPath);
   }
-}
+  else {
+    const content = await fs.promises.readFile(fullPath, 'utf-8');
+    userConfig = detectModuleType(content, fullPath) ? await loadESMConfig<DocFreshnessConfig>(content, fullPath) : loadCjsConfig(fullPath);
+  }
 
-/**
- * Transform config content to handle doc-freshness-checker imports
- * Replaces the import with a local defineConfig function
- */
-function transformConfigContent(content: string): string {
-  // Replace import from doc-freshness-checker with local defineConfig
-  const importPattern = /import\s*\{\s*defineConfig\s*\}\s*from\s*['"]doc-freshness-checker['"]\s*;?/g;
-
-  return content.replace(importPattern, 'const defineConfig = (config) => config;');
+  const merged = mergeConfig(DEFAULT_CONFIG, userConfig);
+  merged._configFile = configFile;
+  validateConfig(merged);
+  return await autoDetectConfig(merged);
 }
 
 /**
@@ -98,8 +57,12 @@ function transformConfigContent(content: string): string {
  */
 function detectModuleType(content: string, filePath: string): boolean {
   // Check file extension first
-  if (filePath.endsWith('.mjs')) return true;
-  if (filePath.endsWith('.cjs')) return false;
+  if (filePath.endsWith('.mjs')) {
+    return true;
+  }
+  if (filePath.endsWith('.cjs')) {
+    return false;
+  }
 
   // Check for ESM syntax indicators
   const esmPatterns = [
@@ -121,10 +84,14 @@ function detectModuleType(content: string, filePath: string): boolean {
   const hasCJS = cjsPatterns.some((pattern) => pattern.test(content));
 
   // If file has ESM syntax, treat as ESM
-  if (hasESM && !hasCJS) return true;
+  if (hasESM && !hasCJS) {
+    return true;
+  }
 
   // If file has CJS syntax, treat as CJS
-  if (hasCJS && !hasESM) return false;
+  if (hasCJS && !hasESM) {
+    return false;
+  }
 
   // If mixed or unclear, check project's package.json
   try {
@@ -132,9 +99,12 @@ function detectModuleType(content: string, filePath: string): boolean {
     const pkgPath = path.join(projectRoot, 'package.json');
     if (fs.existsSync(pkgPath)) {
       const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8'));
-      if (pkg.type === 'module') return true;
+      if (pkg.type === 'module') {
+        return true;
+      }
     }
-  } catch {
+  }
+  catch {
     // Ignore package.json read errors
   }
 
@@ -194,10 +164,14 @@ function detectSourcePatterns(rootDir: string): string[] {
     const entries = fs.readdirSync(rootDir, { withFileTypes: true });
 
     for (const entry of entries) {
-      if (!entry.isDirectory()) continue;
+      if (!entry.isDirectory()) {
+        continue;
+      }
 
       // Skip common non-source directories
-      if (SKIP_DIRS.has(entry.name) || entry.name.startsWith('.')) continue;
+      if (SKIP_DIRS.has(entry.name) || entry.name.startsWith('.')) {
+        continue;
+      }
 
       const dirPath = path.join(rootDir, entry.name);
 
@@ -210,7 +184,8 @@ function detectSourcePatterns(rootDir: string): string[] {
         patterns.push(pattern);
       }
     }
-  } catch {
+  }
+  catch {
     // Fallback if directory reading fails
   }
 
@@ -232,19 +207,25 @@ function containsSourceFiles(dirPath: string, extensions: string[]): boolean {
     const entries = fs.readdirSync(dirPath, { withFileTypes: true });
 
     for (const entry of entries) {
-      if (entry.isFile() && isSourceExt(entry.name)) return true;
+      if (entry.isFile() && isSourceExt(entry.name)) {
+        return true;
+      }
 
       if (entry.isDirectory() && !entry.name.startsWith('.') && entry.name !== 'node_modules') {
         // Check one level deep
         const subPath = path.join(dirPath, entry.name);
         try {
-          if (fs.readdirSync(subPath).some(isSourceExt)) return true;
-        } catch {
+          if (fs.readdirSync(subPath).some(isSourceExt)) {
+            return true;
+          }
+        }
+        catch {
           // Skip unreadable subdirectory
         }
       }
     }
-  } catch {
+  }
+  catch {
     // Directory not readable
   }
 
@@ -255,28 +236,35 @@ function containsSourceFiles(dirPath: string, extensions: string[]): boolean {
  * Deep merge user config with defaults
  */
 function mergeConfig(defaults: DocFreshnessConfig, user: DocFreshnessConfig): DocFreshnessConfig {
-  const result = { ...defaults } as Record<string, unknown>;
+  const result = cloneConfigValue(defaults) as Record<string, unknown>;
 
   for (const key of Object.keys(user)) {
     const userValue = (user as Record<string, unknown>)[key];
     const defaultValue = (defaults as Record<string, unknown>)[key];
 
-    if (userValue === undefined) continue;
+    if (userValue === undefined) {
+      continue;
+    }
 
-    if (
-      typeof userValue === 'object' &&
-      userValue !== null &&
-      !Array.isArray(userValue) &&
-      typeof defaultValue === 'object' &&
-      defaultValue !== null
-    ) {
+    if (isPlainObject(userValue) && isPlainObject(defaultValue)) {
       result[key] = mergeConfig(defaultValue as DocFreshnessConfig, userValue as DocFreshnessConfig);
-    } else {
-      result[key] = userValue;
+    }
+    else {
+      result[key] = cloneConfigValue(userValue);
     }
   }
 
   return result as DocFreshnessConfig;
+}
+
+function cloneConfigValue<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value.map(cloneConfigValue) as T;
+  }
+  if (isPlainObject(value)) {
+    return Object.fromEntries(Object.entries(value).map(([key, nested]) => [key, cloneConfigValue(nested)])) as T;
+  }
+  return value;
 }
 
 function loadCjsConfig(fullPath: string): DocFreshnessConfig {

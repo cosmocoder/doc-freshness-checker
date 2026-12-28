@@ -3,8 +3,19 @@ import path from 'path';
 import crypto from 'crypto';
 import { homedir } from 'os';
 import { EmbeddingModel, FlagEmbedding } from 'fastembed';
+import { CacheManager } from '../cache/cacheManager.js';
 import { pruneOldestEntries, setWithMaxEntries } from '../utils/boundedMap.js';
-import type { CacheStats, CodeFile, Comment, DocFreshnessConfig, Document, IndexMetadata, Section, VectorMismatch } from '../types.js';
+import type {
+  CacheStats,
+  CodeFile,
+  Comment,
+  DocFreshnessConfig,
+  Document,
+  IndexMetadata,
+  Section,
+  SupportedLanguage,
+  VectorMismatch,
+} from '../types.js';
 
 /**
  * Vector-based semantic search for documentation validation
@@ -36,11 +47,10 @@ export class VectorSearch {
   private embeddingCache: Map<string, number[]>;
   private cacheLoaded: boolean;
   private dimensions: number;
-  private cacheDir: string;
-  private embeddingCacheFile: string;
+  private cacheManager: CacheManager;
   private modelCacheDir: string;
 
-  constructor(config: DocFreshnessConfig) {
+  constructor(config: DocFreshnessConfig, cacheManager: CacheManager = new CacheManager(config)) {
     this.config = config;
     this.model = null;
     this.modelInitPromise = null;
@@ -51,8 +61,7 @@ export class VectorSearch {
     this.dimensions = EMBEDDING_DIMENSIONS;
 
     // Cache settings
-    this.cacheDir = config.cache?.dir || '.doc-freshness-cache';
-    this.embeddingCacheFile = path.join(this.cacheDir, 'embedding-cache.json');
+    this.cacheManager = cacheManager;
     this.modelCacheDir = path.join(homedir(), '.doc-freshness', 'fastembed-cache');
   }
 
@@ -60,7 +69,9 @@ export class VectorSearch {
    * Initialize the FastEmbed model (lazy loading)
    */
   async initialize(): Promise<boolean> {
-    if (this.model) return true;
+    if (this.model) {
+      return true;
+    }
 
     // Wait for existing initialization if in progress
     if (this.modelInitPromise) {
@@ -80,7 +91,8 @@ export class VectorSearch {
       const modelCacheExists = await this.checkModelCacheExists();
       if (!modelCacheExists) {
         console.log('  Downloading embedding model (first run only)...');
-      } else if (this.config.verbose) {
+      }
+      else if (this.config.verbose) {
         console.log(`  Loading embedding model from cache...`);
       }
 
@@ -98,7 +110,8 @@ export class VectorSearch {
 
           this.modelInitPromise = null;
           return true;
-        } catch (initError) {
+        }
+        catch (initError) {
           retries++;
           if (this.config.verbose) {
             console.warn(`  Model initialization attempt ${retries}/${MAX_RETRIES} failed: ${(initError as Error).message}`);
@@ -114,7 +127,8 @@ export class VectorSearch {
       }
 
       return false;
-    } catch (error) {
+    }
+    catch (error) {
       this.modelInitPromise = null;
       console.warn('Vector search initialization failed:', (error as Error).message);
       this.model = null;
@@ -137,7 +151,8 @@ export class VectorSearch {
       const entries = await fs.promises.readdir(this.modelCacheDir, { withFileTypes: true });
       // Check if there are any subdirectories (fastembed stores models in subdirs like 'fast-bge-small-en-v1.5')
       return entries.some((entry) => entry.isDirectory() && entry.name.includes('bge'));
-    } catch {
+    }
+    catch {
       return false;
     }
   }
@@ -146,28 +161,33 @@ export class VectorSearch {
    * Load embedding cache from disk
    */
   private async loadCache(): Promise<void> {
-    if (this.cacheLoaded) return;
+    if (this.cacheLoaded) {
+      return;
+    }
 
-    try {
-      const data = await fs.promises.readFile(this.embeddingCacheFile, 'utf-8');
-      const parsed = JSON.parse(data) as EmbeddingCache;
+    const data = await this.cacheManager.readEmbeddingCache();
+    if (data !== null) {
+      try {
+        const parsed = JSON.parse(data) as EmbeddingCache;
 
-      // Restore cache as Map
-      this.embeddingCache = new Map(Object.entries(parsed.embeddings || {}));
-      pruneOldestEntries(this.embeddingCache, MAX_EMBEDDING_CACHE_ENTRIES);
+        // Restore cache as Map
+        this.embeddingCache = new Map(Object.entries(parsed.embeddings || {}));
+        pruneOldestEntries(this.embeddingCache, MAX_EMBEDDING_CACHE_ENTRIES);
 
-      // Restore index if available
-      if (parsed.vectorIndex && parsed.indexMetadata) {
-        this.vectorIndex = parsed.vectorIndex;
-        this.indexMetadata = parsed.indexMetadata;
+        // Restore index if available
+        if (parsed.vectorIndex && parsed.indexMetadata) {
+          this.vectorIndex = parsed.vectorIndex;
+          this.indexMetadata = parsed.indexMetadata;
+        }
+
+        if (this.config.verbose) {
+          console.log(`Loaded ${this.embeddingCache.size} cached embeddings.`);
+        }
       }
-
-      if (this.config.verbose) {
-        console.log(`Loaded ${this.embeddingCache.size} cached embeddings.`);
+      catch {
+        // Invalid cache file - start fresh
+        this.embeddingCache = new Map();
       }
-    } catch {
-      // No cache file or invalid - start fresh
-      this.embeddingCache = new Map();
     }
 
     this.cacheLoaded = true;
@@ -177,9 +197,10 @@ export class VectorSearch {
    * Save embedding cache to disk
    */
   private async saveCache(): Promise<void> {
+    if (!this.cacheManager.policy.enabled) {
+      return;
+    }
     try {
-      await fs.promises.mkdir(this.cacheDir, { recursive: true });
-
       const data: EmbeddingCache = {
         model: 'BGESmallENV15',
         dimensions: this.dimensions,
@@ -189,12 +210,13 @@ export class VectorSearch {
         indexMetadata: this.indexMetadata,
       };
 
-      await fs.promises.writeFile(this.embeddingCacheFile, JSON.stringify(data), 'utf-8');
+      await this.cacheManager.writeEmbeddingCache(JSON.stringify(data));
 
       if (this.config.verbose) {
         console.log(`Saved ${this.embeddingCache.size} embeddings to cache.`);
       }
-    } catch (error) {
+    }
+    catch (error) {
       if (this.config.verbose) {
         console.warn('Failed to save embedding cache:', (error as Error).message);
       }
@@ -278,7 +300,9 @@ export class VectorSearch {
    */
   async indexDocumentation(documents: Document[]): Promise<void> {
     const initialized = await this.initialize();
-    if (!initialized) return;
+    if (!initialized) {
+      return;
+    }
 
     await this.loadCache();
 
@@ -293,7 +317,9 @@ export class VectorSearch {
       const sections = this.splitIntoSections(doc.content);
 
       for (const section of sections) {
-        if (section.text.length < 50) continue;
+        if (section.text.length < 50) {
+          continue;
+        }
 
         const cacheKey = this.getCacheKey(section.text, 'doc');
         const wasCached = this.embeddingCache.has(cacheKey);
@@ -302,7 +328,8 @@ export class VectorSearch {
 
         if (wasCached) {
           cachedEmbeddings++;
-        } else {
+        }
+        else {
           newEmbeddings++;
         }
 
@@ -326,7 +353,9 @@ export class VectorSearch {
    */
   async indexCodeComments(codeFiles: CodeFile[]): Promise<void> {
     const initialized = await this.initialize();
-    if (!initialized) return;
+    if (!initialized) {
+      return;
+    }
 
     await this.loadCache();
 
@@ -337,7 +366,9 @@ export class VectorSearch {
       const comments = this.extractComments(file.content, file.language);
 
       for (const comment of comments) {
-        if (comment.text.length < 20) continue;
+        if (comment.text.length < 20) {
+          continue;
+        }
 
         const cacheKey = this.getCacheKey(comment.text, 'code');
         const wasCached = this.embeddingCache.has(cacheKey);
@@ -346,7 +377,8 @@ export class VectorSearch {
 
         if (wasCached) {
           cachedEmbeddings++;
-        } else {
+        }
+        else {
           newEmbeddings++;
         }
 
@@ -435,7 +467,9 @@ export class VectorSearch {
     }
 
     const denominator = Math.sqrt(normA) * Math.sqrt(normB);
-    if (denominator === 0) return 0;
+    if (denominator === 0) {
+      return 0;
+    }
     return dotProduct / denominator;
   }
 
@@ -479,7 +513,7 @@ export class VectorSearch {
     const comments: Comment[] = [];
 
     // Language-specific comment patterns
-    const patterns: Record<string, RegExp[]> = {
+    const patterns: Record<SupportedLanguage, RegExp[]> = {
       javascript: [
         /\/\*\*[\s\S]*?\*\//g, // JSDoc
         /\/\/.*$/gm, // Single line
@@ -506,7 +540,8 @@ export class VectorSearch {
       ],
     };
 
-    const langPatterns = patterns[language] || patterns.javascript;
+    const isSupportedLanguage = (value: string): value is SupportedLanguage => Object.hasOwn(patterns, value);
+    const langPatterns = isSupportedLanguage(language) ? patterns[language] : patterns.javascript;
 
     for (const pattern of langPatterns) {
       let match: RegExpExecArray | null;
@@ -548,11 +583,7 @@ export class VectorSearch {
     this.vectorIndex = [];
     this.indexMetadata = [];
 
-    try {
-      await fs.promises.unlink(this.embeddingCacheFile);
-    } catch {
-      // File doesn't exist - ok
-    }
+    await this.cacheManager.clearEmbeddingCache();
   }
 
   /**

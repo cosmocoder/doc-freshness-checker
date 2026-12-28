@@ -13,6 +13,8 @@ flowchart TD
     extractors[Reference Extractors]
     engine[Validation Engine]
     validators[Validators]
+    sourceIndex[Internal Source Index]
+    manifestInventory[Internal Manifest Inventory]
     graphBuild[Graph Builder]
     scoring[Freshness Scorer]
     vectorSearch[Vector Search]
@@ -24,9 +26,13 @@ flowchart TD
     parser --> extractors
     extractors --> engine
     engine --> validators
-    validators --> graphBuild
+    runner --> sourceIndex
+    sourceIndex --> validators
+    sourceIndex --> graphBuild
+    runner --> manifestInventory
+    manifestInventory --> validators
     graphBuild --> scoring
-    validators --> vectorSearch
+    sourceIndex --> vectorSearch
     scoring --> reporters
     vectorSearch --> reporters
     validators --> reporters
@@ -48,6 +54,21 @@ flowchart TD
 - `src/runner.ts`
   - Orchestrates parsing, validation, optional advanced features, and reporting.
   - Handles cache loading/saving and optional cache clearing.
+  - Creates one internal source index shared by code validators, graph building, and vector search.
+  - Creates one internal manifest inventory shared by dependency and version validation.
+
+- `src/source/sourceIndex.ts`
+  - Starts the code-pattern and code-snippet discovery/glob passes independently on demand, preserving their distinct views.
+  - Deduplicates physical reads so each matched absolute source file is read at most once per run.
+  - Rejects the load when a pattern cannot be scanned or a matched source file cannot be read, which aborts the run.
+  - Supplies symbol data directly to graph building and source-file content directly to vector search.
+  - Remains an internal runtime module rather than part of the package's public API.
+
+- `src/manifests/manifestInventory.ts`
+  - Lazily builds distinct dependency-name and package-version projections.
+  - Reuses raw reads by resolved manifest path while the manifest configuration is unchanged; failed reads are evicted so repaired files can be retried.
+  - Gives dependency and version validation one consistent manifest snapshot per run; file changes during a run are observed by the next run.
+  - Remains internal; public validators retain zero-argument construction.
 
 ## Parsing and Extraction
 
@@ -92,25 +113,24 @@ These branches run conditionally based on config and CLI options:
 
 ## Cache Lifecycle
 
-`src/cache/cacheManager.ts` manages persisted state such as:
+`src/cache/cacheManager.ts` resolves one result-cache policy per run under the configured project root. When caching is enabled, the directory contains:
 
 - URL validation cache
-- graph cache
-- incremental state helpers
-- embedding cache used by vector search
+- incremental document hashes
+- vector-search embeddings and index metadata
 
-Cache behavior is controlled by `config.cache` and the `--no-cache` / `--clear-cache` flags.
+URL results are saved after validation independently of graph generation. Graphs are rebuilt in memory and are not persisted. `--no-cache` disables all result-cache reads and writes; incremental mode then checks every document. `--clear-cache` removes the result directory before work even when caching is disabled. FastEmbed may still use its separate model-download cache under the user's home directory.
 
 ## Reporting
 
-Report generation is handled in `runner.ts` via reporters in `src/reporters/`:
+`runner.ts` owns reporter selection and stdout/file routing. Each reporter in `src/reporters/` owns its input preparation and rendering policy, while the root-exported reporter classes preserve the direct-call interface:
 
 - `console`
 - `json`
 - `markdown`
 - `enhanced`
 
-When `outputPath` is set, string-based reporters write to file; otherwise they emit to stdout.
+When `outputPath` is set, string-based reporters write to file; otherwise they emit to stdout. Only one string-based reporter can write to `outputPath`.
 
 ## Extension Points
 

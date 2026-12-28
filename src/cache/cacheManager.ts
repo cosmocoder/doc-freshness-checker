@@ -1,150 +1,164 @@
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
-import { CodeDocGraph } from '../graph/codeDocGraph.js';
 import { isWithinRoot, resolveProjectRoot } from '../utils/pathSecurity.js';
-import type { CacheStats2, DocFreshnessConfig, SerializedGraph, UrlCacheEntry } from '../types.js';
+import type { DocFreshnessConfig, UrlCacheEntry } from '../types.js';
+
+export type CachePolicy = Readonly<{ enabled: boolean; dir: string }>;
 
 /**
- * Manages caching of graph and URL validation results
+ * Resolves result-cache policy and manages persisted cache data
  */
 export class CacheManager {
-  private config: DocFreshnessConfig;
-  private cacheDir: string;
-  private cacheFile: string;
+  private rootDir: string;
+  private rawDir: string;
+  readonly policy: CachePolicy;
   private urlCacheFile: string;
+  private embeddingCacheFile: string;
+  private incrementalStateFile: string;
 
   constructor(config: DocFreshnessConfig) {
-    this.config = config;
-    const rawDir = config.cache?.dir || config.graph?.cacheDir || '.doc-freshness-cache';
-    const rootDir = resolveProjectRoot(config.rootDir);
+    this.rawDir = config.cache?.dir || config.graph?.cacheDir || '.doc-freshness-cache';
+    this.rootDir = resolveProjectRoot(config.rootDir);
 
-    // Path traversal protection: resolve and verify cache dir stays within project root
-    const resolved = path.resolve(rootDir, rawDir);
-    if (!isWithinRoot(resolved, rootDir)) {
-      throw new Error(`Cache directory "${rawDir}" resolves outside project root`);
+    const resolved = path.resolve(this.rootDir, this.rawDir);
+
+    this.policy = Object.freeze({ enabled: config.cache?.enabled !== false, dir: resolved });
+    this.urlCacheFile = path.join(this.policy.dir, 'url-cache.json');
+    this.embeddingCacheFile = path.join(this.policy.dir, 'embedding-cache.json');
+    this.incrementalStateFile = path.join(this.policy.dir, 'file-hashes.json');
+
+    if (this.policy.enabled) {
+      this.validateCacheDir();
+    }
+  }
+
+  private validateCacheDir(): void {
+    if (this.policy.dir === this.rootDir || !isWithinRoot(this.policy.dir, this.rootDir)) {
+      throw new Error(`Cache directory "${this.rawDir}" must resolve to a strict descendant of project root`);
     }
 
-    this.cacheDir = resolved;
-    this.cacheFile = path.join(this.cacheDir, 'graph-cache.json');
-    this.urlCacheFile = path.join(this.cacheDir, 'url-cache.json');
+    const realRoot = fs.realpathSync(this.rootDir);
+    let ancestor = this.policy.dir;
+    while (!fs.existsSync(ancestor)) {
+      const parent = path.dirname(ancestor);
+      if (parent === ancestor) {
+        throw new Error(`Cache directory "${this.rawDir}" has no existing ancestor`);
+      }
+      ancestor = parent;
+    }
+
+    const realAncestor = fs.realpathSync(ancestor);
+    const realCacheDir = path.resolve(realAncestor, path.relative(ancestor, this.policy.dir));
+    if (realCacheDir === realRoot || !isWithinRoot(realCacheDir, realRoot)) {
+      throw new Error(`Cache directory "${this.rawDir}" must resolve to a strict descendant of project root`);
+    }
   }
 
   private async ensureCacheDir(): Promise<void> {
-    await fs.promises.mkdir(this.cacheDir, { recursive: true });
+    this.validateCacheDir();
+    await fs.promises.mkdir(this.policy.dir, { recursive: true });
   }
 
-  /**
-   * Save the code-to-doc graph
-   */
-  async saveGraph(graph: CodeDocGraph): Promise<void> {
-    await this.ensureCacheDir();
-    const data = graph.serialize();
-    data.configHash = this.getConfigHash();
-    await fs.promises.writeFile(this.cacheFile, JSON.stringify(data, null, 2));
-  }
-
-  /**
-   * Load the cached graph
-   */
-  async loadGraph(): Promise<CodeDocGraph | null> {
+  private validateCacheFile(filePath: string): void {
+    this.validateCacheDir();
+    let fileStats: fs.Stats;
     try {
-      const content = await fs.promises.readFile(this.cacheFile, 'utf-8');
-      const data = JSON.parse(content) as SerializedGraph;
-      return CodeDocGraph.deserialize(data);
-    } catch {
+      fileStats = fs.lstatSync(filePath);
+    }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        return;
+      }
+      throw error;
+    }
+    if (fileStats.isSymbolicLink()) {
+      throw new Error(`Cache file "${path.basename(filePath)}" must not be a symbolic link`);
+    }
+  }
+
+  private async readCacheFile(filePath: string): Promise<string | null> {
+    if (!this.policy.enabled) {
+      return null;
+    }
+    this.validateCacheFile(filePath);
+    try {
+      return await fs.promises.readFile(filePath, 'utf-8');
+    }
+    catch {
       return null;
     }
   }
 
-  /**
-   * Check if cache is valid based on config hash and git state
-   */
-  isCacheValid(graph: CodeDocGraph | null, currentCommit: string | null): boolean {
-    if (!graph) return false;
-    if (!graph.buildTimestamp) return false;
-
-    const configHash = this.getConfigHash();
-    if (graph.configHash && graph.configHash !== configHash) {
-      return false;
+  private async writeCacheFile(filePath: string, content: string): Promise<void> {
+    if (!this.policy.enabled) {
+      return;
     }
-
-    if (currentCommit && graph.gitCommit) {
-      return currentCommit === graph.gitCommit;
+    await this.ensureCacheDir();
+    this.validateCacheFile(filePath);
+    const tempFile = path.join(this.policy.dir, `.${path.basename(filePath)}.${crypto.randomUUID()}.tmp`);
+    try {
+      await fs.promises.writeFile(tempFile, content, { encoding: 'utf-8', flag: 'wx' });
+      this.validateCacheFile(filePath);
+      await fs.promises.rename(tempFile, filePath);
     }
-
-    const maxAge = this.config.cache?.maxAge || this.config.graph?.cacheMaxAge || 24 * 60 * 60 * 1000;
-    return Date.now() - graph.buildTimestamp < maxAge;
-  }
-
-  private getConfigHash(): string {
-    const relevantConfig = {
-      include: this.config.include,
-      exclude: this.config.exclude,
-      sourcePatterns: this.config.sourcePatterns,
-      manifestFiles: this.config.manifestFiles,
-    };
-    return crypto.createHash('md5').update(JSON.stringify(relevantConfig)).digest('hex');
+    finally {
+      await fs.promises.rm(tempFile, { force: true }).catch(() => {});
+    }
   }
 
   /**
    * Save URL validation cache
    */
   async saveUrlCache(urlResults: Record<string, UrlCacheEntry>): Promise<void> {
-    await this.ensureCacheDir();
-    await fs.promises.writeFile(this.urlCacheFile, JSON.stringify(urlResults, null, 2));
+    await this.writeCacheFile(this.urlCacheFile, JSON.stringify(urlResults, null, 2));
   }
 
   /**
    * Load URL validation cache
    */
   async loadUrlCache(): Promise<Record<string, UrlCacheEntry>> {
-    try {
-      const content = await fs.promises.readFile(this.urlCacheFile, 'utf-8');
-      return JSON.parse(content) as Record<string, UrlCacheEntry>;
-    } catch {
+    const content = await this.readCacheFile(this.urlCacheFile);
+    if (content === null) {
       return {};
     }
+    try {
+      return JSON.parse(content) as Record<string, UrlCacheEntry>;
+    }
+    catch {
+      return {};
+    }
+  }
+
+  async readEmbeddingCache(): Promise<string | null> {
+    return this.readCacheFile(this.embeddingCacheFile);
+  }
+
+  async writeEmbeddingCache(content: string): Promise<void> {
+    await this.writeCacheFile(this.embeddingCacheFile, content);
+  }
+
+  async clearEmbeddingCache(): Promise<void> {
+    if (!this.policy.enabled) {
+      return;
+    }
+    this.validateCacheFile(this.embeddingCacheFile);
+    await fs.promises.rm(this.embeddingCacheFile, { force: true });
+  }
+
+  async readIncrementalState(): Promise<string | null> {
+    return this.readCacheFile(this.incrementalStateFile);
+  }
+
+  async writeIncrementalState(content: string): Promise<void> {
+    await this.writeCacheFile(this.incrementalStateFile, content);
   }
 
   /**
    * Clear all caches
    */
   async clearCache(): Promise<void> {
-    try {
-      await fs.promises.rm(this.cacheDir, { recursive: true });
-    } catch {
-      // Directory doesn't exist
-    }
-  }
-
-  /**
-   * Get cache statistics
-   */
-  async getCacheStats(): Promise<CacheStats2> {
-    const stats: CacheStats2 = {
-      exists: false,
-      graphSize: 0,
-      urlCacheSize: 0,
-      lastUpdated: null,
-    };
-
-    try {
-      const graphStat = await fs.promises.stat(this.cacheFile);
-      stats.exists = true;
-      stats.graphSize = graphStat.size;
-      stats.lastUpdated = graphStat.mtime;
-    } catch {
-      // File doesn't exist
-    }
-
-    try {
-      const urlStat = await fs.promises.stat(this.urlCacheFile);
-      stats.urlCacheSize = urlStat.size;
-    } catch {
-      // File doesn't exist
-    }
-
-    return stats;
+    this.validateCacheDir();
+    await fs.promises.rm(this.policy.dir, { recursive: true, force: true });
   }
 }
