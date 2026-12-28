@@ -47,9 +47,7 @@ export interface CodeSnippetRuleConfig extends RuleConfig {
   skipIllustrative?: boolean;
 }
 
-export interface VersionRuleConfig extends RuleConfig {
-  allowMinorDrift?: boolean;
-}
+export type VersionRuleConfig = RuleConfig;
 
 export interface RulesConfig {
   'file-path'?: FilePathRuleConfig;
@@ -59,7 +57,7 @@ export interface RulesConfig {
   'code-pattern'?: RuleConfig;
   'code-snippet'?: CodeSnippetRuleConfig;
   dependency?: RuleConfig;
-  [key: string]: RuleConfig | VersionRuleConfig | FilePathRuleConfig | DirectoryStructureRuleConfig | CodeSnippetRuleConfig | undefined;
+  [key: string]: RuleConfig | FilePathRuleConfig | DirectoryStructureRuleConfig | CodeSnippetRuleConfig | undefined;
 }
 
 export interface UrlValidationConfig {
@@ -73,13 +71,6 @@ export interface UrlValidationConfig {
 export interface GraphConfig {
   enabled?: boolean;
   cacheDir?: string;
-  cacheMaxAge?: number;
-}
-
-export interface GitConfig {
-  enabled?: boolean;
-  trackChanges?: boolean;
-  changeWindow?: number;
 }
 
 export interface FreshnessScoringWeights {
@@ -105,14 +96,11 @@ export interface FreshnessScoringConfig {
 export interface VectorSearchConfig {
   enabled?: boolean;
   similarityThreshold?: number;
-  indexCodeComments?: boolean;
-  indexDocstrings?: boolean;
 }
 
 export interface CacheConfig {
   enabled?: boolean;
   dir?: string;
-  maxAge?: number;
 }
 
 export interface IncrementalConfig {
@@ -130,13 +118,10 @@ export interface DocFreshnessConfig {
   urlValidation?: UrlValidationConfig;
   rules?: RulesConfig;
   reporters?: ReporterType[];
-  outputDir?: string;
   outputPath?: string;
-  ignorePatterns?: string[];
-  customExtractors?: BaseExtractor[];
+  customExtractors?: Extractor[];
   customValidators?: Record<string, BaseValidator>;
   graph?: GraphConfig;
-  git?: GitConfig;
   freshnessScoring?: FreshnessScoringConfig;
   vectorSearch?: VectorSearchConfig;
   cache?: CacheConfig;
@@ -168,6 +153,9 @@ export interface Reference {
   linkText?: string;
   importSpecifiers?: string[];
   argumentNames?: string[];
+  keywordArgumentCount?: number;
+  /** The call spreads or unpacks an argument (`...args`, `*args`, `**mapping`, Go `args...`), so its argument count is unknown. */
+  unpacksArguments?: boolean;
   technology?: string;
   version?: string;
   kind?: string;
@@ -244,6 +232,11 @@ export interface LanguagePattern {
   kind: string;
 }
 
+export interface Extractor {
+  supportsFormat(format: DocumentFormat): boolean;
+  extract(document: Document): Reference[];
+}
+
 export interface BaseExtractor {
   type: string;
   supportedFormats: DocumentFormat[];
@@ -265,16 +258,6 @@ export interface GraphReference extends Reference {
   resolvedCodeFile: string;
 }
 
-export interface SerializedGraph {
-  docToCode: Record<string, string[]>;
-  codeToDoc: Record<string, string[]>;
-  codeSymbols: Record<string, string[]>;
-  docReferences: Record<string, GraphReference[]>;
-  buildTimestamp: number | null;
-  gitCommit: string | null;
-  configHash: string | null;
-}
-
 // ============================================================================
 // Code Index Types
 // ============================================================================
@@ -293,6 +276,10 @@ export interface SourceFileData {
 export interface FunctionSignature {
   params: string[];
   requiredParams: number;
+  /** Index in `params` of the first positional rest parameter (`...rest`, `*args`). */
+  restIndex?: number;
+  /** Index in `params` of the Python `**kwargs` parameter, which accepts any number of keyword arguments. */
+  keywordRestIndex?: number;
   filePath: string;
 }
 
@@ -382,13 +369,6 @@ export interface CacheStats {
 // Cache Types
 // ============================================================================
 
-export interface CacheStats2 {
-  exists: boolean;
-  graphSize: number;
-  urlCacheSize: number;
-  lastUpdated: Date | null;
-}
-
 export interface UrlCacheEntry {
   result: {
     valid: boolean;
@@ -409,12 +389,6 @@ export interface IncrementalStats {
   skipped: number;
   percentSkipped: number;
 }
-
-// ============================================================================
-// Manifest Parser Types
-// ============================================================================
-
-export type ManifestParser = (filePath: string) => Promise<Map<string, string>>;
 
 // ============================================================================
 // Language Config Types
