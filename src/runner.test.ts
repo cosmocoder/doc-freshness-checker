@@ -1,20 +1,60 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { glob } from 'glob';
+import { glob } from 'node:fs/promises';
 import { run, runWithConfig } from './runner.js';
 import { BUILT_IN_RULE_TYPES } from './config/defaults.js';
 import { GraphBuilder } from './graph/graphBuilder.js';
 import { VectorSearch } from './semantic/vectorSearch.js';
 import { SourceIndex } from './source/sourceIndex.js';
 import { DocumentParser } from './parsers/documentParser.js';
+import { ManifestInventory } from './manifests/manifestInventory.js';
 import { ValidationEngine } from './validators/validationEngine.js';
 import { IncrementalChecker } from './utils/incremental.js';
 import { FileValidator } from './validators/fileValidator.js';
 import { CacheManager } from './cache/cacheManager.js';
-import type { BaseExtractor, BaseValidator, DocFreshnessConfig, Reference, ReporterType, VectorMismatch } from './types.js';
+import { FreshnessScorer } from './scoring/freshnessScorer.js';
+import type { Extractor } from './index.js';
 import { withOutputFile } from './test-utils/tempFiles.js';
 import { captureConsoleLog, captureConsoleWarn } from './test-utils/console.js';
+import type {
+  BaseExtractor,
+  BaseValidator,
+  DocFreshnessConfig,
+  Document,
+  ProjectScores,
+  Reference,
+  ReporterType,
+  ValidationResult,
+  ValidationResults,
+  VectorMismatch,
+} from './types.js';
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const original = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...original, glob: vi.fn(original.glob) };
+});
+
+async function* globResults(files: string[]): AsyncGenerator<string> {
+  yield* files;
+}
+
+async function* sourceGlobResults(files: string[]): AsyncGenerator<fs.Dirent<string>, undefined> {
+  for (const file of files) {
+    yield {
+      name: path.basename(file),
+      parentPath: path.dirname(file),
+      isBlockDevice: () => false,
+      isCharacterDevice: () => false,
+      isDirectory: () => false,
+      isFIFO: () => false,
+      isFile: () => true,
+      isSocket: () => false,
+      isSymbolicLink: () => false,
+    };
+  }
+  return undefined;
+}
 
 vi.mock('fastembed', () => ({
   EmbeddingModel: { BGESmallENV15: 'BGESmallENV15' },
@@ -30,15 +70,15 @@ vi.mock('fastembed', () => ({
   },
 }));
 
-vi.mock('glob', () => ({
-  glob: vi.fn().mockResolvedValue([]),
-}));
-
 vi.mock('child_process', () => ({
   execFileSync: vi.fn().mockReturnValue(''),
 }));
 
 describe('runner', () => {
+  beforeEach(() => {
+    vi.mocked(glob).mockReturnValue(globResults([]));
+  });
+
   const cacheRoot = path.join(process.cwd(), '.doc-freshness-cache');
   const transientCacheDirs = [
     '.doc-freshness-cache/runner-inc',
@@ -54,7 +94,7 @@ describe('runner', () => {
   const captureLog = captureConsoleLog;
   const captureWarn = captureConsoleWarn;
   const mockDocumentScan = (docPath: string): void => {
-    vi.mocked(glob).mockResolvedValueOnce([docPath]);
+    vi.mocked(glob).mockReturnValueOnce(globResults([docPath]));
   };
   const withIncrementalRoot = async (name: string, test: (rootDir: string) => Promise<void>): Promise<void> => {
     const rootDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), `runner-inc-${name}-`));
@@ -62,7 +102,6 @@ describe('runner', () => {
       await test(rootDir);
     }
     finally {
-      vi.mocked(glob).mockResolvedValue([]);
       await fs.promises.rm(rootDir, { recursive: true, force: true });
     }
   };
@@ -74,7 +113,6 @@ describe('runner', () => {
     urlValidation: { enabled: false },
     rules: Object.fromEntries(BUILT_IN_RULE_TYPES.map((rule) => [rule, { enabled: false }])),
     graph: { enabled: false },
-    git: { enabled: false },
     freshnessScoring: { enabled: false },
     vectorSearch: { enabled: false },
     cache: { enabled: false },
@@ -164,19 +202,65 @@ describe('runner', () => {
     await fs.promises.rm(path.join(process.cwd(), cacheDir), { recursive: true, force: true });
   });
 
-  it('registers custom extractors and validators', async () => {
-    const extract = vi.fn().mockReturnValue([]);
-    const validateBatch = vi.fn().mockResolvedValue([]);
-    await run({
-      ...baseConfig,
-      customExtractors: [{ extract, supportsFormat: () => true }] as unknown as DocFreshnessConfig['customExtractors'],
-      customValidators: { custom: { validateBatch } } as unknown as DocFreshnessConfig['customValidators'],
+  it('round-trips a two-method custom extractor through an overriding custom validator', async () => {
+    await fs.promises.mkdir(cacheRoot, { recursive: true });
+    await withOutputFile(cacheRoot, 'custom-extractor.md', async (filePath) => {
+      const content = '# Custom\n\nprose';
+      await fs.promises.writeFile(filePath, content, 'utf-8');
+      vi.mocked(glob).mockReturnValueOnce(globResults([filePath]));
+
+      const reference: Reference = {
+        type: 'file-path',
+        value: 'prose',
+        lineNumber: 3,
+        raw: 'prose',
+        sourceFile: 'custom-extractor.md',
+      };
+      const customExtractor = {
+        supportsFormat: vi.fn<Extractor['supportsFormat']>((format) => format === 'markdown'),
+        extract: vi.fn<Extractor['extract']>(() => [reference]),
+      } satisfies Extractor;
+      const invalidResult: ValidationResult = {
+        reference,
+        valid: false,
+        severity: 'error',
+        message: 'Custom reference is stale',
+      };
+      const customValidator = {
+        validateBatch: vi.fn<BaseValidator['validateBatch']>(async () => [invalidResult]),
+      } satisfies BaseValidator;
+      const config: DocFreshnessConfig = {
+        ...baseConfig,
+        rootDir: cacheRoot,
+        include: ['**/*.md'],
+        rules: { ...baseConfig.rules, 'file-path': { enabled: true } },
+        customExtractors: [customExtractor],
+        customValidators: { 'file-path': customValidator },
+      };
+
+      const results = await run(config);
+      const document: Document = {
+        path: 'custom-extractor.md',
+        absolutePath: filePath,
+        content,
+        format: 'markdown',
+        lines: ['# Custom', '', 'prose'],
+        references: [reference],
+      };
+
+      expect(vi.mocked(glob).mock.calls).toEqual([[['**/*.md'], { exclude: [], followSymlinks: true, cwd: cacheRoot }]]);
+      expect(customExtractor.supportsFormat.mock.calls).toEqual([['markdown']]);
+      expect(customExtractor.extract.mock.calls).toEqual([[document]]);
+      expect(customValidator.validateBatch.mock.calls).toEqual([[[reference], document, config]]);
+      expect(results).toEqual({
+        documents: [{ path: 'custom-extractor.md', issues: [invalidResult] }],
+        summary: { total: 1, valid: 0, errors: 1, warnings: 0, info: 0, skipped: 0 },
+      });
     });
-    expect(true).toBe(true);
   });
 
   it.each(['supportsFormat', 'extract'] as const)('propagates custom extractor %s failures', async (hook) => {
-    vi.mocked(glob).mockResolvedValueOnce([path.join(process.cwd(), 'README.md')]);
+    vi.mocked(glob).mockReturnValueOnce(globResults([path.join(process.cwd(), 'README.md')]));
     const failure = (): never => {
       throw new Error(`${hook} crashed`);
     };
@@ -188,7 +272,7 @@ describe('runner', () => {
     await expect(
       run({
         ...baseConfig,
-        customExtractors: [extractor] as unknown as DocFreshnessConfig['customExtractors'],
+        customExtractors: [extractor],
       })
     ).rejects.toThrow(`${hook} crashed`);
   });
@@ -201,12 +285,12 @@ describe('runner', () => {
       raw: 'value',
       sourceFile: 'README.md',
     };
-    vi.mocked(glob).mockResolvedValueOnce([path.join(process.cwd(), 'README.md')]);
+    vi.mocked(glob).mockReturnValueOnce(globResults([path.join(process.cwd(), 'README.md')]));
 
     await expect(
       run({
         ...baseConfig,
-        customExtractors: [{ extract: () => [reference], supportsFormat: () => true }] as unknown as DocFreshnessConfig['customExtractors'],
+        customExtractors: [{ extract: () => [reference], supportsFormat: () => true }],
         customValidators: {
           custom: { validateBatch: vi.fn().mockRejectedValue(new Error('custom validator crashed')) },
         },
@@ -222,7 +306,7 @@ describe('runner', () => {
       raw: './src/index.ts',
       sourceFile: 'README.md',
     };
-    vi.mocked(glob).mockResolvedValueOnce([path.join(process.cwd(), 'README.md')]);
+    vi.mocked(glob).mockReturnValueOnce(globResults([path.join(process.cwd(), 'README.md')]));
     const validateSpy = vi.spyOn(FileValidator.prototype, 'validateBatch').mockRejectedValueOnce(new Error('file validator crashed'));
 
     try {
@@ -230,9 +314,7 @@ describe('runner', () => {
         run({
           ...baseConfig,
           rules: { ...baseConfig.rules, 'file-path': { enabled: true } },
-          customExtractors: [
-            { extract: () => [reference], supportsFormat: () => true },
-          ] as unknown as DocFreshnessConfig['customExtractors'],
+          customExtractors: [{ extract: () => [reference], supportsFormat: () => true }],
         })
       ).rejects.toThrow('file validator crashed');
     }
@@ -242,7 +324,7 @@ describe('runner', () => {
   });
 
   it('propagates matched-document read failures', async () => {
-    vi.mocked(glob).mockResolvedValueOnce([path.join(process.cwd(), 'README.md')]);
+    vi.mocked(glob).mockReturnValueOnce(globResults([path.join(process.cwd(), 'README.md')]));
     const readSpy = vi.spyOn(fs.promises, 'readFile').mockRejectedValueOnce(new Error('Permission denied'));
 
     try {
@@ -264,12 +346,12 @@ describe('runner', () => {
     await withOutputFile(cacheRoot, 'runner-info.md', async (docPath) => {
       await fs.promises.mkdir(cacheRoot, { recursive: true });
       await fs.promises.writeFile(docPath, 'Dependency check');
-      vi.mocked(glob).mockResolvedValueOnce([docPath]);
+      vi.mocked(glob).mockReturnValueOnce(globResults([docPath]));
 
       const results = await run({
         ...baseConfig,
         rules: { ...baseConfig.rules, dependency: { enabled: true, severity: 'info' } },
-        customExtractors: [{ extract: () => [reference], supportsFormat: () => true }] as unknown as DocFreshnessConfig['customExtractors'],
+        customExtractors: [{ extract: () => [reference], supportsFormat: () => true }],
       });
 
       expect(results.summary.info).toBe(1);
@@ -277,6 +359,78 @@ describe('runner', () => {
         severity: 'info',
         message: 'Package not found in dependencies: definitely-not-installed-doc-freshness-package',
       });
+    });
+  });
+
+  describe('shared manifest inventory', () => {
+    afterEach(() => vi.restoreAllMocks());
+
+    const manifestDocument = {
+      path: 'doc.md',
+      absolutePath: '/doc.md',
+      content: '',
+      format: 'markdown' as const,
+      lines: [],
+      references: [
+        {
+          type: 'version',
+          value: 'TypeScript 5.0',
+          technology: 'typescript',
+          version: '5.0',
+          lineNumber: 1,
+          raw: 'TypeScript 5.0',
+          sourceFile: 'doc.md',
+        },
+        { type: 'dependency', value: 'typescript', lineNumber: 2, raw: 'typescript', sourceFile: 'doc.md' },
+      ],
+    };
+
+    it('reads a manifest once for both built-in validators', async () => {
+      const rootDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'doc-freshness-runner-manifest-'));
+      await fs.promises.writeFile(path.join(rootDir, 'package.json'), JSON.stringify({ dependencies: { typescript: '5.9.0' } }));
+      vi.spyOn(DocumentParser.prototype, 'scanDocuments').mockResolvedValue([manifestDocument]);
+      const readFile = vi.spyOn(fs.promises, 'readFile');
+      try {
+        const results = await run({
+          ...baseConfig,
+          rootDir,
+          manifestFiles: ['package.json'],
+          rules: { ...baseConfig.rules, version: { enabled: true }, dependency: { enabled: true } },
+        });
+        expect(results.summary).toMatchObject({ total: 2, valid: 2 });
+        expect(readFile).toHaveBeenCalledOnce();
+      }
+      finally {
+        await fs.promises.rm(rootDir, { recursive: true, force: true });
+      }
+    });
+
+    it('does no manifest work when there are no references or both rules are disabled', async () => {
+      const dependencyNames = vi.spyOn(ManifestInventory.prototype, 'dependencyNames');
+      const packageVersions = vi.spyOn(ManifestInventory.prototype, 'packageVersions');
+      await run(baseConfig);
+      vi.spyOn(DocumentParser.prototype, 'scanDocuments').mockResolvedValue([manifestDocument]);
+      await run(baseConfig);
+      expect(dependencyNames).not.toHaveBeenCalled();
+      expect(packageVersions).not.toHaveBeenCalled();
+    });
+
+    it('does no built-in manifest work when custom validators replace both types', async () => {
+      vi.spyOn(DocumentParser.prototype, 'scanDocuments').mockResolvedValue([manifestDocument]);
+      const dependencyNames = vi.spyOn(ManifestInventory.prototype, 'dependencyNames');
+      const packageVersions = vi.spyOn(ManifestInventory.prototype, 'packageVersions');
+      const validateBatch = vi.fn().mockResolvedValue([]);
+      await run({
+        ...baseConfig,
+        rules: { ...baseConfig.rules, version: { enabled: true }, dependency: { enabled: true } },
+        customValidators: {
+          version: { validateBatch },
+          dependency: { validateBatch },
+        },
+      });
+      expect(validateBatch).toHaveBeenCalledTimes(2);
+      expect(dependencyNames).not.toHaveBeenCalled();
+      expect(packageVersions).not.toHaveBeenCalled();
     });
   });
 
@@ -318,9 +472,11 @@ describe('runner', () => {
   });
 
   describe('reporters', () => {
-    it('generates console report', async () => {
+    it('routes the Console emitter to stdout incrementally', async () => {
       const spy = captureLog();
       await run({ ...baseConfig, reporters: ['console'] });
+      expect(spy.mock.calls.length).toBeGreaterThan(1);
+      expect(spy.mock.calls.every((call) => call.length === 1)).toBe(true);
       expect(spy.mock.calls.flat().join('\n')).toContain('Documentation Freshness Report');
     });
 
@@ -385,15 +541,112 @@ describe('runner', () => {
         expect(spy.mock.calls.flat().join('\n')).toContain('written to');
       });
     });
+
+    it('defaults an absent reporter list to Console', async () => {
+      const log = captureLog();
+      await run({ ...baseConfig, reporters: undefined });
+      expect(log.mock.calls.flat().join('\n')).toContain('Documentation Freshness Report');
+    });
+
+    it('preserves configured reporter order and duplicates', async () => {
+      const log = captureLog();
+      await run({ ...baseConfig, reporters: ['json', 'markdown', 'json'] });
+
+      const reports = log.mock.calls
+        .map(([value]) => value)
+        .filter((value): value is string => typeof value === 'string' && (value.startsWith('{') || value.startsWith('#')));
+      expect(reports).toHaveLength(3);
+      expect(reports[0]).toMatch(/^\{/);
+      expect(reports[1]).toMatch(/^# Documentation Freshness Report/);
+      expect(reports[2]).toMatch(/^\{/);
+    });
+
+    it('treats inherited registry keys as unknown', async () => {
+      const inheritedKeys = ['toString', 'constructor', '__proto__'] as unknown as ReporterType[];
+      const log = captureLog();
+      const warn = captureWarn();
+
+      await expect(run({ ...baseConfig, reporters: inheritedKeys })).resolves.toBeDefined();
+
+      expect(warn.mock.calls).toEqual([
+        ['Unknown reporter type: toString'],
+        ['Unknown reporter type: constructor'],
+        ['Unknown reporter type: __proto__'],
+      ]);
+      expect(log.mock.calls.some(([value]) => typeof value === 'string' && value.startsWith('{'))).toBe(false);
+      const output = log.mock.calls.flat().join('\n');
+      expect(output).not.toContain('Documentation Freshness Report');
+      expect(output).not.toContain('Documentation Freshness Scan Report');
+    });
+
+    it('keeps Console on stdout and ignores outputPath', async () => {
+      await withOutputFile(cacheRoot, 'console-must-not-write.out', async (outputPath) => {
+        const log = captureLog();
+        await run({ ...baseConfig, reporters: ['console'], outputPath });
+        expect(log.mock.calls.flat().join('\n')).toContain('Documentation Freshness Report');
+        await expect(fs.promises.access(outputPath)).rejects.toThrow();
+      });
+    });
+
+    it('rejects several file reporters sharing one outputPath before writing anything', async () => {
+      await withOutputFile(cacheRoot, 'shared-reporter.out', async (outputPath) => {
+        await expect(run({ ...baseConfig, reporters: ['json', 'markdown'], outputPath })).rejects.toThrow(
+          'outputPath supports one file reporter, but these reporters would overwrite it: json, markdown'
+        );
+        await expect(fs.promises.access(outputPath)).rejects.toThrow();
+      });
+    });
+
+    it('creates recursive output directories and reports the verbose label', async () => {
+      const outputRoot = path.join(cacheRoot, 'reporter-routing');
+      const outputPath = path.join(outputRoot, 'nested', 'report.out');
+      const log = captureLog();
+      try {
+        await run({ ...baseConfig, reporters: ['console', 'markdown'], outputPath, verbose: true });
+        expect(await fs.promises.readFile(outputPath, 'utf-8')).toMatch(/^# Documentation Freshness Report/);
+        expect(log.mock.calls.flat()).toContain(`Markdown report written to ${outputPath}`);
+      }
+      finally {
+        await fs.promises.rm(outputRoot, { recursive: true, force: true });
+      }
+    });
+
+    it('rejects when writing a string report fails', async () => {
+      const outputPath = path.join(cacheRoot, 'reporter-write-directory');
+      await fs.promises.mkdir(outputPath, { recursive: true });
+      try {
+        captureLog();
+        await expect(run({ ...baseConfig, reporters: ['json'], outputPath })).rejects.toThrow();
+      }
+      finally {
+        await fs.promises.rm(outputPath, { recursive: true, force: true });
+      }
+    });
+
+    it('reads the clock only for timestamped reporter paths and propagates clock failures', async () => {
+      const toISOString = vi.spyOn(Date.prototype, 'toISOString').mockImplementation(() => {
+        throw new Error('timestamp failed');
+      });
+      const log = captureLog();
+      try {
+        await expect(run({ ...baseConfig, reporters: ['console'] })).resolves.toBeDefined();
+        await expect(run({ ...baseConfig, reporters: ['json'] })).resolves.toBeDefined();
+        expect(toISOString).not.toHaveBeenCalled();
+        expect(log).toHaveBeenCalled();
+        await expect(run({ ...baseConfig, reporters: ['markdown'] })).rejects.toThrow('timestamp failed');
+      }
+      finally {
+        toISOString.mockRestore();
+      }
+    });
   });
 
   describe('graph and scoring', () => {
-    it('builds graph without persisting an unused graph cache', async () => {
+    it('writes the URL cache when the graph is enabled', async () => {
       captureLog();
       const cacheDir = '.doc-freshness-cache/runner-graph';
       try {
         await run({ ...baseConfig, graph: { enabled: true }, cache: { enabled: true, dir: cacheDir } });
-        await expect(fs.promises.access(path.join(process.cwd(), cacheDir, 'graph-cache.json'))).rejects.toThrow();
         await expect(fs.promises.access(path.join(process.cwd(), cacheDir, 'url-cache.json'))).resolves.toBeUndefined();
       }
       finally {
@@ -401,34 +654,158 @@ describe('runner', () => {
       }
     });
 
-    it('generates json with scores to file', async () => {
-      await withOutputFile(cacheRoot, 'test-scored.json', async (outputPath) => {
-        captureLog();
-        await run({
-          ...baseConfig,
-          reporters: ['json'],
-          outputPath,
-          graph: { enabled: true },
-          freshnessScoring: { enabled: true },
-          cache: { enabled: false },
-        });
-        expect(JSON.parse(await fs.promises.readFile(outputPath, 'utf-8'))).toHaveProperty('summary');
+    it('does not read the clock when runner scored-result spreading fails', async () => {
+      const validationResults: ValidationResults = {
+        documents: [],
+        summary: { total: 0, valid: 0, errors: 0, warnings: 0, skipped: 0 },
+      };
+      const proxiedResults = new Proxy(validationResults, {
+        get(target, property, receiver) {
+          if (property === 'documents') {
+            throw new Error('runner result getter failed');
+          }
+          return Reflect.get(target, property, receiver);
+        },
       });
+      const scores: ProjectScores = {
+        projectScore: 100,
+        projectGrade: 'A',
+        documents: [],
+        summary: { total: 0, gradeA: 0, gradeB: 0, gradeC: 0, gradeD: 0, gradeF: 0 },
+      };
+      const validate = vi.spyOn(ValidationEngine.prototype, 'validate').mockResolvedValue(proxiedResults);
+      const calculateScores = vi.spyOn(FreshnessScorer.prototype, 'calculateProjectScores').mockReturnValue(scores);
+      const clock = vi.spyOn(Date.prototype, 'toISOString');
+      try {
+        captureLog();
+        await expect(
+          run({
+            ...baseConfig,
+            reporters: ['json'],
+            graph: { enabled: true },
+            freshnessScoring: { enabled: true },
+            cache: { enabled: false },
+          })
+        ).rejects.toThrow('runner result getter failed');
+        expect(clock).not.toHaveBeenCalled();
+      }
+      finally {
+        validate.mockRestore();
+        calculateScores.mockRestore();
+        clock.mockRestore();
+      }
     });
 
-    it('generates markdown with scores to file', async () => {
-      await withOutputFile(cacheRoot, 'test-scored.md', async (outputPath) => {
-        captureLog();
+    it('captures Markdown result references before the clock, then renders the base before scores', async () => {
+      const events: string[] = [];
+      const summary = { total: 1, valid: 1, errors: 0, warnings: 0, skipped: 0 };
+      const documents: ValidationResults['documents'] = [];
+      let currentSummary = summary;
+      let currentDocuments = documents;
+      const validationResults: ValidationResults = {
+        get summary() {
+          events.push('results:summary');
+          return currentSummary;
+        },
+        set summary(value) {
+          currentSummary = value;
+        },
+        get documents() {
+          events.push('results:documents');
+          return currentDocuments;
+        },
+        set documents(value) {
+          currentDocuments = value;
+        },
+      };
+      const scores: ProjectScores = {
+        get projectScore() {
+          events.push('scores:projectScore');
+          summary.total = 99;
+          return 100;
+        },
+        projectGrade: 'A',
+        documents: [],
+        summary: { total: 0, gradeA: 0, gradeB: 0, gradeC: 0, gradeD: 0, gradeF: 0 },
+      };
+      const validate = vi.spyOn(ValidationEngine.prototype, 'validate').mockResolvedValue(validationResults);
+      const calculateScores = vi.spyOn(FreshnessScorer.prototype, 'calculateProjectScores').mockReturnValue(scores);
+      const clock = vi.spyOn(Date.prototype, 'toISOString').mockImplementation(() => {
+        events.push('clock');
+        summary.total = 7;
+        documents.push({ path: 'docs/captured.md', issues: [] });
+        validationResults.summary = { total: 50, valid: 50, errors: 0, warnings: 0, skipped: 0 };
+        validationResults.documents = [];
+        return '2025-01-02T03:04:05.678Z';
+      });
+      try {
+        const log = captureLog();
         await run({
           ...baseConfig,
           reporters: ['markdown'],
-          outputPath,
           graph: { enabled: true },
           freshnessScoring: { enabled: true },
           cache: { enabled: false },
         });
-        expect(await fs.promises.readFile(outputPath, 'utf-8')).toContain('Freshness Scores');
-      });
+        const report = log.mock.calls.flat().find((value) => typeof value === 'string' && value.startsWith('#'));
+        expect(events).toEqual(['results:summary', 'results:documents', 'clock', 'scores:projectScore']);
+        expect(report).toContain('| Total Checked | 7 |');
+        expect(report).toContain('docs/captured.md');
+        expect(report).not.toContain('| Total Checked | 99 |');
+        expect(report).not.toContain('| Total Checked | 50 |');
+      }
+      finally {
+        validate.mockRestore();
+        calculateScores.mockRestore();
+        clock.mockRestore();
+      }
+    });
+
+    it('does not inspect Markdown documents, clock, or scores when the summary getter fails', async () => {
+      const events: string[] = [];
+      let scoreRead = false;
+      const validationResults: ValidationResults = {
+        get summary(): ValidationResults['summary'] {
+          events.push('results:summary');
+          throw new Error('Markdown summary failed');
+        },
+        get documents() {
+          events.push('results:documents');
+          return [];
+        },
+      };
+      const scores: ProjectScores = {
+        get projectScore() {
+          scoreRead = true;
+          return 100;
+        },
+        projectGrade: 'A',
+        documents: [],
+        summary: { total: 0, gradeA: 0, gradeB: 0, gradeC: 0, gradeD: 0, gradeF: 0 },
+      };
+      const validate = vi.spyOn(ValidationEngine.prototype, 'validate').mockResolvedValue(validationResults);
+      const calculateScores = vi.spyOn(FreshnessScorer.prototype, 'calculateProjectScores').mockReturnValue(scores);
+      const clock = vi.spyOn(Date.prototype, 'toISOString');
+      try {
+        captureLog();
+        await expect(
+          run({
+            ...baseConfig,
+            reporters: ['markdown'],
+            graph: { enabled: true },
+            freshnessScoring: { enabled: true },
+            cache: { enabled: false },
+          })
+        ).rejects.toThrow('Markdown summary failed');
+        expect(events).toEqual(['results:summary']);
+        expect(clock).not.toHaveBeenCalled();
+        expect(scoreRead).toBe(false);
+      }
+      finally {
+        validate.mockRestore();
+        calculateScores.mockRestore();
+        clock.mockRestore();
+      }
     });
 
     it('generates enhanced with scores to file', async () => {
@@ -467,7 +844,7 @@ describe('runner', () => {
         const docPath = path.join(rootDir, 'README.md');
         await fs.promises.mkdir(rootDir, { recursive: true });
         await fs.promises.writeFile(docPath, '# Test');
-        vi.mocked(glob).mockResolvedValueOnce([docPath]);
+        vi.mocked(glob).mockReturnValueOnce(globResults([docPath]));
 
         await run({
           ...baseConfig,
@@ -487,7 +864,6 @@ describe('runner', () => {
         expect(await exists('url-cache.json')).toBe(cache);
         expect(await exists('file-hashes.json')).toBe(cache && incremental);
         expect(await exists('embedding-cache.json')).toBe(cache && vector);
-        expect(await exists('graph-cache.json')).toBe(false);
         if (!cache) {
           await expect(fs.promises.access(resultDir)).rejects.toThrow();
         }
@@ -534,24 +910,6 @@ describe('runner', () => {
           cache: { enabled: true, dir: '.cache' },
           reporters: [],
         };
-
-        mockDocumentScan(docPath);
-        expect((await run(config)).summary.total).toBe(1);
-        mockDocumentScan(docPath);
-        expect((await run(config)).summary.total).toBe(0);
-      });
-    });
-
-    it('allows reuse when git tracking is enabled without freshness scoring', async () => {
-      await withIncrementalRoot('git-only', async (rootDir) => {
-        const docPath = path.join(rootDir, 'guide.md');
-        const targetPath = path.join(rootDir, 'target.ts');
-        await fs.promises.writeFile(docPath, '[target](target.ts)');
-        await fs.promises.writeFile(targetPath, 'export const target = true;');
-        const config = incrementalConfig(rootDir, {
-          git: { enabled: true },
-          rules: { 'file-path': { enabled: true } },
-        });
 
         mockDocumentScan(docPath);
         expect((await run(config)).summary.total).toBe(1);
@@ -678,7 +1036,7 @@ describe('runner', () => {
         });
         const mockScans = (): void => {
           mockDocumentScan(docPath);
-          vi.mocked(glob).mockResolvedValueOnce([sourcePath]);
+          vi.mocked(glob).mockReturnValueOnce(sourceGlobResults([sourcePath]));
         };
 
         mockScans();
@@ -689,6 +1047,32 @@ describe('runner', () => {
         await fs.promises.writeFile(sourcePath, 'export class ReplacementService {}');
         mockScans();
         expect((await run(config)).summary.warnings).toBe(1);
+      });
+    });
+
+    it('rejects instead of validating against a partial source index when a source file is unreadable', async () => {
+      await withIncrementalRoot('unreadable-source', async (rootDir) => {
+        const docPath = path.join(rootDir, 'guide.md');
+        const sourcePath = path.join(rootDir, 'locked.ts');
+        await fs.promises.writeFile(docPath, ['```typescript', 'class LockedService {}', '```'].join('\n'));
+        await fs.promises.writeFile(sourcePath, 'export class LockedService {}');
+        const config = incrementalConfig(rootDir, {
+          sourcePatterns: ['*.ts'],
+          rules: { 'code-pattern': { enabled: true, severity: 'warning' } },
+        });
+        const readFile = fs.promises.readFile;
+        const spy = vi
+          .spyOn(fs.promises, 'readFile')
+          .mockImplementation(((file: string, options: BufferEncoding) =>
+            file === sourcePath ? Promise.reject(new Error('EACCES: permission denied')) : readFile(file, options)) as typeof readFile);
+        try {
+          mockDocumentScan(docPath);
+          vi.mocked(glob).mockReturnValueOnce(sourceGlobResults([sourcePath]));
+          await expect(run(config)).rejects.toThrow(`Could not read source file ${sourcePath}: EACCES: permission denied`);
+        }
+        finally {
+          spy.mockRestore();
+        }
       });
     });
 
@@ -706,7 +1090,7 @@ describe('runner', () => {
         });
         const mockScans = (): void => {
           mockDocumentScan(docPath);
-          vi.mocked(glob).mockResolvedValueOnce([sourcePath]);
+          vi.mocked(glob).mockReturnValueOnce(sourceGlobResults([sourcePath]));
         };
         const validateSpy = vi.spyOn(ValidationEngine.prototype, 'validate');
         const readSpy = vi.spyOn(fs.promises, 'readFile');
@@ -743,7 +1127,9 @@ describe('runner', () => {
         const readSpy = vi.spyOn(fs.promises, 'readFile');
         vi.mocked(glob).mockClear();
         try {
-          vi.mocked(glob).mockResolvedValueOnce([]).mockResolvedValueOnce([sourcePath]);
+          vi.mocked(glob)
+            .mockReturnValueOnce(globResults([]))
+            .mockReturnValueOnce(sourceGlobResults([sourcePath]));
           await run(config);
 
           expect(filterSpy).not.toHaveBeenCalled();
@@ -804,80 +1190,33 @@ describe('runner', () => {
       });
     });
 
-    it('revalidates after generated output changes the project inventory', async () => {
-      await withIncrementalRoot('output', async (rootDir) => {
-        const docPath = path.join(rootDir, 'guide.md');
-        const targetPath = path.join(rootDir, 'target.ts');
-        const outputPath = path.join(rootDir, 'report.json');
-        await fs.promises.writeFile(docPath, '[target](target.ts)');
-        await fs.promises.writeFile(targetPath, 'export const target = true;');
-        const config = incrementalConfig(rootDir, {
-          rules: { 'file-path': { enabled: true } },
-          reporters: ['json'],
-          outputPath,
-        });
+    it.each(['json', 'markdown', 'enhanced'] as ReporterType[])(
+      'skips unchanged docs when %s output is inside rootDir',
+      async (reporter) => {
+        await withIncrementalRoot(`output-${reporter}`, async (rootDir) => {
+          const docPath = path.join(rootDir, 'guide.md');
+          const targetPath = path.join(rootDir, 'target.ts');
+          const outputPath = path.join(rootDir, `${reporter}.out`);
+          await fs.promises.writeFile(docPath, '[target](target.ts)');
+          await fs.promises.writeFile(targetPath, 'export const target = true;');
+          const config = incrementalConfig(rootDir, {
+            rules: { 'file-path': { enabled: true } },
+            reporters: [reporter],
+            outputPath,
+          });
 
-        mockDocumentScan(docPath);
-        expect((await run(config)).summary.total).toBe(1);
-        mockDocumentScan(docPath);
-        expect((await run(config)).summary.total).toBe(1);
-        mockDocumentScan(docPath);
-        expect((await run(config)).summary.total).toBe(0);
-        mockDocumentScan(docPath);
-        expect((await run(config)).summary.total).toBe(1);
-      });
-    });
-
-    it.each(['markdown', 'enhanced'] as ReporterType[])('skips unchanged docs when %s output is inside rootDir', async (reporter) => {
-      await withIncrementalRoot(`output-${reporter}`, async (rootDir) => {
-        const docPath = path.join(rootDir, 'guide.md');
-        const targetPath = path.join(rootDir, 'target.ts');
-        const outputPath = path.join(rootDir, `${reporter}.out`);
-        await fs.promises.writeFile(docPath, '[target](target.ts)');
-        await fs.promises.writeFile(targetPath, 'export const target = true;');
-        const config = incrementalConfig(rootDir, {
-          rules: { 'file-path': { enabled: true } },
-          reporters: [reporter],
-          outputPath,
-        });
-
-        mockDocumentScan(docPath);
-        expect((await run(config)).summary.total).toBe(1);
-        await expect(fs.promises.access(outputPath)).resolves.toBeUndefined();
-
-        mockDocumentScan(docPath);
-        expect((await run(config)).summary.total).toBe(0);
-
-        mockDocumentScan(docPath);
-        expect((await run(config)).summary.total).toBe(0);
-      });
-    });
-
-    it.each([
-      { reporters: ['markdown', 'json'] as ReporterType[], expectedTotals: [1, 1, 0, 1] },
-      { reporters: ['json', 'markdown'] as ReporterType[], expectedTotals: [1, 0, 0, 0] },
-    ])('keeps mixed reporter ordering stable for incremental output', async ({ reporters, expectedTotals }) => {
-      await withIncrementalRoot(`mixed-output-${reporters.join('-')}`, async (rootDir) => {
-        const docPath = path.join(rootDir, 'guide.md');
-        const targetPath = path.join(rootDir, 'target.ts');
-        const outputPath = path.join(rootDir, 'report.out');
-        await fs.promises.writeFile(docPath, '[target](target.ts)');
-        await fs.promises.writeFile(targetPath, 'export const target = true;');
-        const config = incrementalConfig(rootDir, {
-          rules: { 'file-path': { enabled: true } },
-          reporters,
-          outputPath,
-        });
-        const totals: number[] = [];
-
-        for (let runNumber = 0; runNumber < expectedTotals.length; runNumber++) {
           mockDocumentScan(docPath);
-          totals.push((await run(config)).summary.total);
-        }
+          expect((await run(config)).summary.total).toBe(1);
+          await expect(fs.promises.access(outputPath)).resolves.toBeUndefined();
 
-        expect(totals).toEqual(expectedTotals);
-      });
-    });
+          mockDocumentScan(docPath);
+          expect((await run(config)).summary.total).toBe(0);
+
+          mockDocumentScan(docPath);
+          expect((await run(config)).summary.total).toBe(0);
+        });
+      }
+    );
 
     it('does not throw for markdown reporting without outputPath', async () => {
       await withIncrementalRoot('markdown-stdout', async (rootDir) => {
@@ -981,7 +1320,7 @@ describe('runner', () => {
       await fs.promises.mkdir(path.dirname(stateFile), { recursive: true });
       await fs.promises.writeFile(docPath, '# Test');
       await fs.promises.writeFile(stateFile, 'sentinel');
-      vi.mocked(glob).mockResolvedValueOnce([docPath]);
+      vi.mocked(glob).mockReturnValueOnce(globResults([docPath]));
       const readSpy = vi.spyOn(fs.promises, 'readFile');
       const spy = captureLog();
 
@@ -1227,31 +1566,6 @@ describe('runner', () => {
       await run({
         ...baseConfig,
         reporters: ['console'],
-        graph: { enabled: true },
-        freshnessScoring: { enabled: true },
-        cache: { enabled: false },
-      });
-      expect(spy.mock.calls.flat().join('\n')).toContain('Freshness Scores');
-    });
-
-    it('json reporter generates with scores', async () => {
-      const spy = captureLog();
-      await run({
-        ...baseConfig,
-        reporters: ['json'],
-        graph: { enabled: true },
-        freshnessScoring: { enabled: true },
-        cache: { enabled: false },
-      });
-      const jsonStr = spy.mock.calls.flat().find((a) => typeof a === 'string' && a.startsWith('{'));
-      expect(JSON.parse(jsonStr!)).toHaveProperty('summary');
-    });
-
-    it('markdown reporter generates with scores to stdout', async () => {
-      const spy = captureLog();
-      await run({
-        ...baseConfig,
-        reporters: ['markdown'],
         graph: { enabled: true },
         freshnessScoring: { enabled: true },
         cache: { enabled: false },
