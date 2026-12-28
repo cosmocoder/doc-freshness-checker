@@ -1,5 +1,6 @@
 import type {
   DocFreshnessConfig,
+  ReporterType,
   FreshnessScoringConfig,
   FreshnessScoringThresholds,
   FreshnessScoringWeights,
@@ -25,6 +26,8 @@ export const BUILT_IN_RULE_TYPES = [
 ] as const;
 
 export type BuiltInRuleType = (typeof BUILT_IN_RULE_TYPES)[number];
+
+export const FILE_REPORTER_TYPES: ReadonlySet<ReporterType> = new Set(['json', 'markdown', 'enhanced']);
 
 /**
  * Default configuration values for Documentation Freshness Checker
@@ -83,7 +86,6 @@ export const DEFAULT_CONFIG: DefaultConfig = {
     version: {
       enabled: true,
       severity: 'warning',
-      allowMinorDrift: true,
     },
     'directory-structure': {
       enabled: true,
@@ -116,12 +118,6 @@ export const DEFAULT_CONFIG: DefaultConfig = {
   // Reporter configuration
   reporters: ['console'],
 
-  // Output directory for reports
-  outputDir: '.doc-freshness-reports',
-
-  // Ignore patterns (regex strings)
-  ignorePatterns: [],
-
   // Custom extractors (advanced)
   customExtractors: [],
 
@@ -132,14 +128,6 @@ export const DEFAULT_CONFIG: DefaultConfig = {
   graph: {
     enabled: true,
     cacheDir: '.doc-freshness-cache',
-    cacheMaxAge: 24 * 60 * 60 * 1000, // 24 hours for non-git repos
-  },
-
-  // Git integration settings
-  git: {
-    enabled: true, // Auto-detected
-    trackChanges: true, // Enable incremental checking
-    changeWindow: 7, // Days to look back for changes
   },
 
   // Freshness scoring settings
@@ -162,16 +150,13 @@ export const DEFAULT_CONFIG: DefaultConfig = {
   // Vector search settings (optional, requires fastembed package)
   vectorSearch: {
     enabled: false, // Disabled by default
-    similarityThreshold: 0.3, // Lower = stricter matching
-    indexCodeComments: true,
-    indexDocstrings: true,
+    similarityThreshold: 0.3, // Higher = stricter: doc sections need a closer code match, so more mismatches are reported
   },
 
   // Cache settings
   cache: {
     enabled: true,
     dir: '.doc-freshness-cache',
-    maxAge: 24 * 60 * 60 * 1000,
   },
 
   // Incremental checking (only check changed files)

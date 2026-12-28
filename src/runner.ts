@@ -11,13 +11,15 @@ import { CodeSnippetExtractor } from './parsers/extractors/codeSnippetExtractor.
 import { ValidationEngine } from './validators/validationEngine.js';
 import { FileValidator } from './validators/fileValidator.js';
 import { UrlValidator } from './validators/urlValidator.js';
-import { VersionValidator } from './validators/versionValidator.js';
 import { DirectoryValidator } from './validators/directoryValidator.js';
 import { DependencyValidator } from './validators/dependencyValidator.js';
-import { ConsoleReporter } from './reporters/consoleReporter.js';
-import { JsonReporter } from './reporters/jsonReporter.js';
-import { MarkdownReporter } from './reporters/markdownReporter.js';
-import { EnhancedReporter } from './reporters/enhancedReporter.js';
+import { VersionValidator } from './validators/versionValidator.js';
+import { attachInventory, ManifestInventory } from './manifests/manifestInventory.js';
+import { emitConsoleReport } from './reporters/consoleReporter.js';
+import { createScoredJsonReportContext, renderJsonReport } from './reporters/jsonReporter.js';
+import { generateMarkdownReport } from './reporters/markdownReporter.js';
+import { createEnhancedReportContext, renderEnhancedReport } from './reporters/enhancedReporter.js';
+import { createReportContext } from './reporters/reportContext.js';
 import { GraphBuilder } from './graph/graphBuilder.js';
 import { GitChangeTracker } from './git/changeTracker.js';
 import { CacheManager } from './cache/cacheManager.js';
@@ -27,17 +29,53 @@ import { VectorSearch } from './semantic/vectorSearch.js';
 import { SourceIndex } from './source/sourceIndex.js';
 import { createSourceValidators } from './source/sourceValidators.js';
 import { loadConfig } from './config/loader.js';
-import { BUILT_IN_RULE_TYPES } from './config/defaults.js';
+import { BUILT_IN_RULE_TYPES, FILE_REPORTER_TYPES } from './config/defaults.js';
 import type { BuiltInRuleType } from './config/defaults.js';
 import { validateConfig } from './config/validateConfig.js';
 import type { CodeDocGraph } from './graph/codeDocGraph.js';
-import type { BaseValidator, DocFreshnessConfig, ProjectScores, ReporterType, ValidationResults, VectorMismatch } from './types.js';
+import type { BaseValidator, DocFreshnessConfig, ProjectScores, ReporterType, ValidationResults } from './types.js';
 
-const REPORTER_OUTPUT: Record<ReporterType, 'console' | 'stable' | 'timestamped'> = {
-  console: 'console',
-  json: 'stable',
-  markdown: 'timestamped',
-  enhanced: 'timestamped',
+interface ReportInput {
+  readonly results: ValidationResults;
+  readonly graph: CodeDocGraph | null;
+  readonly gitTracker: GitChangeTracker | null;
+  readonly freshnessScores: ProjectScores | null;
+}
+
+interface RenderedReport {
+  readonly content: string;
+  readonly label: string;
+}
+
+interface ReporterDefinition {
+  readonly generate: (input: ReportInput) => RenderedReport | null;
+}
+
+const reporterDefinitions: Record<ReporterType, ReporterDefinition> = {
+  console: {
+    generate: ({ results, freshnessScores }) => {
+      emitConsoleReport(createReportContext(results, freshnessScores || undefined));
+      return null;
+    },
+  },
+  json: {
+    generate: ({ results, freshnessScores }) => ({
+      content: renderJsonReport(freshnessScores ? createScoredJsonReportContext(results, freshnessScores) : createReportContext(results)),
+      label: 'JSON',
+    }),
+  },
+  markdown: {
+    generate: ({ results, freshnessScores }) => ({
+      content: generateMarkdownReport(results, freshnessScores || undefined),
+      label: 'Markdown',
+    }),
+  },
+  enhanced: {
+    generate: ({ results, graph, gitTracker, freshnessScores }) => ({
+      content: renderEnhancedReport(createEnhancedReportContext(results, graph, gitTracker, freshnessScores)),
+      label: 'Enhanced',
+    }),
+  },
 };
 
 /**
@@ -93,14 +131,19 @@ export async function run(config: DocFreshnessConfig): Promise<ValidationResults
   const sourceValidators = createSourceValidators(sourceIndex);
   const codePatternValidator = sourceValidators.pattern;
   const urlValidator = new UrlValidator();
+  const manifestInventory = new ManifestInventory();
+  const versionValidator = new VersionValidator();
+  const dependencyValidator = new DependencyValidator();
+  attachInventory(versionValidator, manifestInventory);
+  attachInventory(dependencyValidator, manifestInventory);
   const builtInValidators: Record<BuiltInRuleType, BaseValidator> = {
     'file-path': new FileValidator(),
     'external-url': urlValidator,
-    version: new VersionValidator(),
+    version: versionValidator,
     'directory-structure': new DirectoryValidator(),
     'code-pattern': codePatternValidator,
     'code-snippet': sourceValidators.snippet,
-    dependency: new DependencyValidator(),
+    dependency: dependencyValidator,
   };
   for (const type of BUILT_IN_RULE_TYPES) {
     validationEngine.registerValidator(type, builtInValidators[type]);
@@ -133,13 +176,8 @@ export async function run(config: DocFreshnessConfig): Promise<ValidationResults
   if (config.incremental?.enabled && allDocuments.length > 0) {
     if (cacheManager.policy.enabled) {
       const incrementalInputs = await validationEngine.captureIncrementalInputs(allDocuments);
-      const finalFileReporter = (config.reporters || ['console']).findLast(
-        (reporter) => REPORTER_OUTPUT[reporter] === 'stable' || REPORTER_OUTPUT[reporter] === 'timestamped'
-      );
-      const inventoryExclusions =
-        config.outputPath && finalFileReporter && REPORTER_OUTPUT[finalFileReporter] === 'timestamped'
-          ? [path.resolve(config.outputPath)]
-          : [];
+      const writesReport = (config.reporters || ['console']).some((reporter) => FILE_REPORTER_TYPES.has(reporter));
+      const inventoryExclusions = config.outputPath && writesReport ? [path.resolve(config.outputPath)] : [];
       incrementalChecker = new IncrementalChecker(cacheManager);
       documentsToValidate = await incrementalChecker.filterChanged(allDocuments, config, incrementalInputs, inventoryExclusions);
     }
@@ -193,10 +231,6 @@ export async function run(config: DocFreshnessConfig): Promise<ValidationResults
     const graphBuilder = new GraphBuilder(config);
     graph = await graphBuilder.buildGraph(allDocuments, sourceSnapshot.symbols);
 
-    if (gitTracker.isGitRepo()) {
-      graph.gitCommit = gitTracker.getCurrentCommit();
-    }
-
     // Calculate freshness scores if enabled
     if (config.freshnessScoring?.enabled) {
       const scorer = new FreshnessScorer(config);
@@ -205,7 +239,6 @@ export async function run(config: DocFreshnessConfig): Promise<ValidationResults
   }
 
   // Run vector search if enabled
-  let vectorMismatches: VectorMismatch[] | null = null;
   if (config.vectorSearch?.enabled) {
     // Always show this message since embedding generation can take time
     console.log('🔍 Running semantic analysis (this may take a moment on first run)...');
@@ -239,7 +272,7 @@ export async function run(config: DocFreshnessConfig): Promise<ValidationResults
     if (config.verbose) {
       console.log('  Finding semantic mismatches...');
     }
-    vectorMismatches = await vectorSearch.findMismatches();
+    const vectorMismatches = await vectorSearch.findMismatches();
 
     const stats = vectorSearch.getCacheStats();
     console.log(`  ✓ Analyzed ${stats.indexedDocSections} doc sections and ${stats.indexedCodeComments} code comments`);
@@ -288,55 +321,26 @@ async function generateReports(
   gitTracker: GitChangeTracker | null,
   freshnessScores: ProjectScores | null
 ): Promise<void> {
-  const reporters = config.reporters?.length ? config.reporters : ['console'];
-
-  const emitOutput = async (output: string, reportName: string): Promise<void> => {
-    if (config.outputPath) {
-      await writeOutput(config.outputPath, output);
-      if (config.verbose) {
-        console.log(`${reportName} report written to ${config.outputPath}`);
-      }
-      return;
-    }
-    console.log(output);
-  };
+  const reporters: ReporterType[] = config.reporters?.length ? config.reporters : ['console'];
 
   for (const reporterType of reporters) {
-    switch (reporterType) {
-      case 'console': {
-        const reporter = new ConsoleReporter();
-        if (freshnessScores) {
-          reporter.generateWithScores(results, freshnessScores);
-        }
-        else {
-          reporter.generate(results);
-        }
-        break;
-      }
+    if (!Object.hasOwn(reporterDefinitions, reporterType)) {
+      console.warn(`Unknown reporter type: ${reporterType}`);
+      continue;
+    }
+    const output = reporterDefinitions[reporterType].generate({ results, graph, gitTracker, freshnessScores });
+    if (!output) {
+      continue;
+    }
 
-      case 'json': {
-        const reporter = new JsonReporter();
-        const output = freshnessScores ? reporter.generateWithScores(results, freshnessScores) : reporter.generate(results);
-        await emitOutput(output, 'JSON');
-        break;
+    if (config.outputPath) {
+      await writeOutput(config.outputPath, output.content);
+      if (config.verbose) {
+        console.log(`${output.label} report written to ${config.outputPath}`);
       }
-
-      case 'markdown': {
-        const reporter = new MarkdownReporter();
-        const output = freshnessScores ? reporter.generateWithScores(results, freshnessScores) : reporter.generate(results);
-        await emitOutput(output, 'Markdown');
-        break;
-      }
-
-      case 'enhanced': {
-        const reporter = new EnhancedReporter();
-        const output = reporter.generateScanReport(results, graph, gitTracker, freshnessScores);
-        await emitOutput(output, 'Enhanced');
-        break;
-      }
-
-      default:
-        console.warn(`Unknown reporter type: ${reporterType}`);
+    }
+    else {
+      console.log(output.content);
     }
   }
 }
