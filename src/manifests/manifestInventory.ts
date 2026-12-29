@@ -35,21 +35,26 @@ const manifestFormats: Record<string, ManifestFormat> = {
   'package.json': {
     dependency: (content) => {
       const json = JSON.parse(content) as Record<string, Record<string, unknown>>;
-      return ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies'].flatMap((key) => Object.keys(json[key] || {}));
+      return ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies'].flatMap((key) =>
+        Object.entries(json[key] || {}).flatMap(([name, specifier]) => {
+          const aliasTarget = typeof specifier === 'string' && specifier.match(/^npm:(@?[^@]+)/)?.[1];
+          return aliasTarget ? [name, aliasTarget] : [name];
+        })
+      );
     },
     version: (content) => {
       const json = JSON.parse(content);
       const versions = new Map<string, string>();
 
       for (const [name, version] of Object.entries(json.peerDependencies || {})) {
-        versions.set(name.toLowerCase(), normalizePeerVersion(version as string));
+        versions.set(name.toLowerCase(), normalizePeerVersion(extractNpmRange(version as string)));
       }
       for (const [name, version] of Object.entries({
         ...json.dependencies,
         ...json.devDependencies,
         ...json.optionalDependencies,
       }) as Array<[string, string]>) {
-        versions.set(name.toLowerCase(), normalizeVersion(version));
+        versions.set(name.toLowerCase(), normalizeVersion(extractNpmRange(version)));
       }
       if (json.engines?.node) {
         versions.set('node', normalizeVersion(json.engines.node));
@@ -95,7 +100,7 @@ const manifestFormats: Record<string, ManifestFormat> = {
       const versions = new Map<string, string>();
       const javaVersion = content.match(/<java\.version>([^<]+)<\/java\.version>/)?.[1];
       if (javaVersion) {
-        versions.set('java', javaVersion);
+        versions.set('java', normalizeVersion(javaVersion));
       }
       for (const match of content.matchAll(
         /<dependency>[\s\S]*?<artifactId>([^<]+)<\/artifactId>[\s\S]*?<version>([^<]+)<\/version>[\s\S]*?<\/dependency>/g
@@ -107,8 +112,14 @@ const manifestFormats: Record<string, ManifestFormat> = {
   },
 };
 
+// Digits in a path, URL, tag or package name are not a version, so only a valid semver range is kept.
+function extractNpmRange(specifier: string): string {
+  const range = specifier && specifier.replace(/^(?:npm|jsr|workspace):(@?[^@]*@)?/, '');
+  return semver.validRange(range, { loose: true }) === null ? '' : range;
+}
+
 function normalizeVersion(version: string): string {
-  return version ? version.replace(/^[\^~>=<]+/, '').replace(/\.x$/i, '.0') : 'any';
+  return version && !version.includes('${') ? version.replace(/^[\^~>=<]+/, '').replace(/\.x$/i, '.0') : 'any';
 }
 
 function normalizePeerVersion(version: string): string {
