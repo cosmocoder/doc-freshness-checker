@@ -89,13 +89,15 @@ jobs:
         if: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
 
   test:
-    name: Unit Tests
+    name: Unit Tests (Node ${{ matrix.nodeVersion || 'pinned' }}, ${{ matrix.shardIndex }}/${{ matrix.shardTotal }})
     runs-on: ubuntu-latest
     permissions:
       contents: read
     needs: [deps]
     strategy:
       matrix:
+        # The empty value selects the Volta pin. The other value is the minimum in engines.node.
+        nodeVersion: ['', '24.16.0']
         shardIndex: [1, 2, 3]
         shardTotal: [3]
     steps:
@@ -111,7 +113,8 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v7
         with:
-          node-version-file: 'package.json'
+          node-version: ${{ matrix.nodeVersion }}
+          node-version-file: ${{ matrix.nodeVersion == '' && 'package.json' || '' }}
 
       - name: Tests for shard ${{ matrix.shardIndex }} of ${{ matrix.shardTotal }}
         run: npm run test:coverage -- --shard=${{ matrix.shardIndex }}/${{ matrix.shardTotal }}
