@@ -11,6 +11,17 @@ This guide covers the current workflow used in this repository.
 
 The repo enforces Node engine compatibility (`engine-strict=true`), so installs fail on unsupported Node versions.
 
+## TypeScript Packages
+
+The repo installs two major versions of the compiler:
+
+- `@typescript/native` is version 7. It supplies `tsc`.
+- `typescript` is version 6. `typescript-eslint` and `src/config/loader.test.ts` import its JavaScript API. The `typescript` export of version 7 does not have that API.
+
+Keep both, and keep `typescript` on 6.x, until [typescript-eslint can run on version 7 alone](https://github.com/typescript-eslint/typescript-eslint/issues/13496).
+
+Dependabot skips `npm:` aliases, so update these two packages by hand.
+
 ## Install
 
 ```bash
