@@ -81,4 +81,20 @@ dependencies = ["requests==2.0"]
       requests: '2.0',
     },
   },
+  {
+    name: 'similar section name before optional dependencies',
+    content: `[project]
+dependencies = ["core_pkg==1.0"]
+
+[project-optional-dependencies]
+test = ["ghost==9"]
+
+[project.optional-dependencies]
+test = ["optional_pkg==2.0"]
+`,
+    dependencies: {
+      core_pkg: '1.0',
+      optional_pkg: '2.0',
+    },
+  },
 ] as const;

@@ -179,14 +179,7 @@ export class ValidationEngine {
    * Group references by type
    */
   private groupByType(references: Reference[]): Map<string, Reference[]> {
-    const grouped = new Map<string, Reference[]>();
-    for (const ref of references) {
-      if (!grouped.has(ref.type)) {
-        grouped.set(ref.type, []);
-      }
-      grouped.get(ref.type)!.push(ref);
-    }
-    return grouped;
+    return Map.groupBy(references, (ref) => ref.type);
   }
 
   private classifyResult(result: {
