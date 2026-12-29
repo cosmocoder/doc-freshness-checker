@@ -42,14 +42,14 @@ const manifestFormats: Record<string, ManifestFormat> = {
       const versions = new Map<string, string>();
 
       for (const [name, version] of Object.entries(json.peerDependencies || {})) {
-        versions.set(name.toLowerCase(), normalizePeerVersion(resolveNpmAlias(version as string)));
+        versions.set(name.toLowerCase(), normalizePeerVersion(extractNpmRange(version as string)));
       }
       for (const [name, version] of Object.entries({
         ...json.dependencies,
         ...json.devDependencies,
         ...json.optionalDependencies,
       }) as Array<[string, string]>) {
-        versions.set(name.toLowerCase(), normalizeVersion(resolveNpmAlias(version)));
+        versions.set(name.toLowerCase(), normalizeVersion(extractNpmRange(version)));
       }
       if (json.engines?.node) {
         versions.set('node', normalizeVersion(json.engines.node));
@@ -107,9 +107,10 @@ const manifestFormats: Record<string, ManifestFormat> = {
   },
 };
 
-// The optional leading `@` is a scope marker, so an alias with no version resolves to an empty string.
-function resolveNpmAlias(version: string): string {
-  return version && version.replace(/^npm:@?[^@]*@?/, '');
+// Digits in a path, URL, tag or package name are not a version, so only a valid semver range is kept.
+function extractNpmRange(specifier: string): string {
+  const range = specifier && specifier.replace(/^(?:npm|jsr|workspace):(@?[^@]*@)?/, '');
+  return semver.validRange(range, { loose: true }) === null ? '' : range;
 }
 
 function normalizeVersion(version: string): string {

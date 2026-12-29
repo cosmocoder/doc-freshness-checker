@@ -701,36 +701,83 @@ defined = { workspace = true, version = "5.0" }
     }
   });
 
-  it('compares npm aliases by the version of the target package', async () => {
+  it.each([
+    ['jsr:^1.2.3', '1.2.3'],
+    ['jsr:@std/path2@^1.2.3', '1.2.3'],
+    ['workspace:es6-shim@^1.2.3', '1.2.3'],
+    ['1.2.3beta', '1.2.3beta'],
+  ])('compares the package.json specifier %s as %s', async (specifier, version) => {
+    const results = await validateManifests(
+      `range-${encodeURIComponent(specifier)}`,
+      { npm: ['package.json', JSON.stringify({ dependencies: { shim: specifier } })] },
+      ['npm'],
+      [makeRef('shim', '1'), makeRef('shim', '2')]
+    );
+
+    expect(results.map((result) => result.valid)).toEqual([true, false]);
+    expect(results[1].message).toBe(`Version mismatch: doc says shim 2, actual is ${version}`);
+  });
+
+  it('compares npm aliases and workspace ranges by their plain version', async () => {
     const results = await validateManifests(
       'npm-aliases',
       {
         npm: [
           'package.json',
           JSON.stringify({
-            dependencies: { shim: 'npm:es6-shim@^1.2.3', unversioned: 'npm:es6-shim' },
-            devDependencies: { typescript: 'npm:@typescript/typescript6@6.0.2', 'scoped-unversioned': 'npm:@typescript/typescript6' },
+            dependencies: { shim: 'npm:es6-shim@^1.2.3', local: 'workspace:^1.2.3', unnamed: 'npm:^1.2.3' },
+            devDependencies: { typescript: 'npm:@typescript/typescript6@~6.0.2' },
+            peerDependencies: { peer: 'npm:@scope/pkg2@^4.0.0' },
           }),
         ],
       },
       ['npm'],
       [
         makeRef('TypeScript', '7'),
-        makeRef('TypeScript', '6'),
         makeRef('shim', '6'),
+        makeRef('local', '2'),
+        makeRef('peer', '2'),
+        makeRef('unnamed', '2'),
+        makeRef('TypeScript', '6'),
         makeRef('shim', '1'),
-        makeRef('unversioned', '1'),
-        makeRef('scoped-unversioned', '7'),
+        makeRef('local', '1'),
+        makeRef('peer', '4'),
+        makeRef('unnamed', '1'),
       ]
     );
 
-    expect(results.map((result) => result.valid)).toEqual([false, true, false, true, true, true]);
-    expect(results[0].message).toBe('Version mismatch: doc says TypeScript 7, actual is 6.0.2');
+    expect(results.map((result) => result.valid)).toEqual([false, false, false, false, false, true, true, true, true, true]);
+    expect(results.slice(0, 5).map((result) => result.message)).toEqual([
+      'Version mismatch: doc says TypeScript 7, actual is 6.0.2',
+      'Version mismatch: doc says shim 6, actual is 1.2.3',
+      'Version mismatch: doc says local 2, actual is 1.2.3',
+      'Version mismatch: doc says peer 2, actual is 4.0.0',
+      'Version mismatch: doc says unnamed 2, actual is 1.2.3',
+    ]);
     expect(results[0].suggestion).toBe('Update to TypeScript 6.0.2');
-    expect(results[2].message).toBe('Version mismatch: doc says shim 6, actual is 1.2.3');
-    for (const result of results.slice(4)) {
-      expect(result.message).toContain('listed without an exact version');
-    }
+  });
+
+  it.each([
+    'file:../es6-shim',
+    'link:../es6-shim',
+    'github:org/es6-shim',
+    'org/es6-shim',
+    'git+ssh://git@github.com/org/es6-shim.git#v6.0.0',
+    'https://example.com/es6-shim.tgz',
+    'workspace:../es6-shim',
+    'npm:es6-shim@es6',
+    'npm:es6-shim',
+    'npm:@typescript/typescript6',
+  ])('skips comparison for the package.json specifier %s', async (specifier) => {
+    const results = await validateManifests(
+      `specifier-${encodeURIComponent(specifier)}`,
+      { npm: ['package.json', JSON.stringify({ dependencies: { shim: specifier } })] },
+      ['npm'],
+      [makeRef('shim', '1')]
+    );
+
+    expect(results[0].valid).toBe(true);
+    expect(results[0].message).toContain('listed without an exact version');
   });
 
   it('uses technology name directly when not in technologyMap', async () => {
