@@ -100,7 +100,7 @@ const manifestFormats: Record<string, ManifestFormat> = {
       const versions = new Map<string, string>();
       const javaVersion = content.match(/<java\.version>([^<]+)<\/java\.version>/)?.[1];
       if (javaVersion) {
-        versions.set('java', javaVersion);
+        versions.set('java', normalizeVersion(javaVersion));
       }
       for (const match of content.matchAll(
         /<dependency>[\s\S]*?<artifactId>([^<]+)<\/artifactId>[\s\S]*?<version>([^<]+)<\/version>[\s\S]*?<\/dependency>/g
@@ -119,7 +119,7 @@ function extractNpmRange(specifier: string): string {
 }
 
 function normalizeVersion(version: string): string {
-  return version ? version.replace(/^[\^~>=<]+/, '').replace(/\.x$/i, '.0') : 'any';
+  return version && !version.includes('${') ? version.replace(/^[\^~>=<]+/, '').replace(/\.x$/i, '.0') : 'any';
 }
 
 function normalizePeerVersion(version: string): string {

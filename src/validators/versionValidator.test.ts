@@ -780,6 +780,29 @@ defined = { workspace = true, version = "5.0" }
     expect(results[0].message).toContain('listed without an exact version');
   });
 
+  it('skips comparison for Maven property placeholders', async () => {
+    const results = await validateManifests(
+      'maven-placeholders',
+      {
+        maven: [
+          'pom.xml',
+          `<project>
+  <properties><java.version>\${jdk17.version}</java.version></properties>
+  <dependency><artifactId>spring</artifactId><version>\${spring6.version}</version></dependency>
+  <dependency><artifactId>flask</artifactId><version>3.1.0</version></dependency>
+</project>`,
+        ],
+      },
+      ['maven'],
+      [makeRef('spring', '5'), makeRef('java', '21'), makeRef('flask', '2')]
+    );
+
+    expect(results.map((result) => result.valid)).toEqual([true, true, false]);
+    for (const result of results.slice(0, 2)) {
+      expect(result.message).toContain('listed without an exact version');
+    }
+  });
+
   it('uses technology name directly when not in technologyMap', async () => {
     const dir = path.join(tmpDir, 'direct-tech');
     await fs.promises.mkdir(dir, { recursive: true });
