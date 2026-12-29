@@ -701,6 +701,38 @@ defined = { workspace = true, version = "5.0" }
     }
   });
 
+  it('compares npm aliases by the version of the target package', async () => {
+    const results = await validateManifests(
+      'npm-aliases',
+      {
+        npm: [
+          'package.json',
+          JSON.stringify({
+            dependencies: { shim: 'npm:es6-shim@^1.2.3', unversioned: 'npm:es6-shim' },
+            devDependencies: { typescript: 'npm:@typescript/typescript6@6.0.2', 'scoped-unversioned': 'npm:@typescript/typescript6' },
+          }),
+        ],
+      },
+      ['npm'],
+      [
+        makeRef('TypeScript', '7'),
+        makeRef('TypeScript', '6'),
+        makeRef('shim', '6'),
+        makeRef('shim', '1'),
+        makeRef('unversioned', '1'),
+        makeRef('scoped-unversioned', '7'),
+      ]
+    );
+
+    expect(results.map((result) => result.valid)).toEqual([false, true, false, true, true, true]);
+    expect(results[0].message).toBe('Version mismatch: doc says TypeScript 7, actual is 6.0.2');
+    expect(results[0].suggestion).toBe('Update to TypeScript 6.0.2');
+    expect(results[2].message).toBe('Version mismatch: doc says shim 6, actual is 1.2.3');
+    for (const result of results.slice(4)) {
+      expect(result.message).toContain('listed without an exact version');
+    }
+  });
+
   it('uses technology name directly when not in technologyMap', async () => {
     const dir = path.join(tmpDir, 'direct-tech');
     await fs.promises.mkdir(dir, { recursive: true });

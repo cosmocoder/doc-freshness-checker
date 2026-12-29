@@ -42,14 +42,14 @@ const manifestFormats: Record<string, ManifestFormat> = {
       const versions = new Map<string, string>();
 
       for (const [name, version] of Object.entries(json.peerDependencies || {})) {
-        versions.set(name.toLowerCase(), normalizePeerVersion(version as string));
+        versions.set(name.toLowerCase(), normalizePeerVersion(resolveNpmAlias(version as string)));
       }
       for (const [name, version] of Object.entries({
         ...json.dependencies,
         ...json.devDependencies,
         ...json.optionalDependencies,
       }) as Array<[string, string]>) {
-        versions.set(name.toLowerCase(), normalizeVersion(version));
+        versions.set(name.toLowerCase(), normalizeVersion(resolveNpmAlias(version)));
       }
       if (json.engines?.node) {
         versions.set('node', normalizeVersion(json.engines.node));
@@ -106,6 +106,11 @@ const manifestFormats: Record<string, ManifestFormat> = {
     },
   },
 };
+
+// The optional leading `@` is a scope marker, so an alias with no version resolves to an empty string.
+function resolveNpmAlias(version: string): string {
+  return version && version.replace(/^npm:@?[^@]*@?/, '');
+}
 
 function normalizeVersion(version: string): string {
   return version ? version.replace(/^[\^~>=<]+/, '').replace(/\.x$/i, '.0') : 'any';
