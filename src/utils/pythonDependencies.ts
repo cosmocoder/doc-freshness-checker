@@ -64,8 +64,7 @@ function stripComments(content: string): string {
 }
 
 function getSection(content: string, name: string): string | undefined {
-  const escapedName = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const header = new RegExp(`^[ \\t]*\\[${escapedName}\\][ \\t]*\\r?$`, 'm').exec(content);
+  const header = new RegExp(`^[ \\t]*\\[${RegExp.escape(name)}\\][ \\t]*\\r?$`, 'm').exec(content);
   if (!header) {
     return undefined;
   }

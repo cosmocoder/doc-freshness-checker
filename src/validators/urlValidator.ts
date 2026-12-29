@@ -93,14 +93,7 @@ export class UrlValidator {
     const skipDomains = config.urlValidation?.skipDomains || [];
 
     // Deduplicate - each unique URL only needs to be checked once
-    const urlToRefs = new Map<string, Reference[]>();
-    for (const ref of references) {
-      const url = ref.value;
-      if (!urlToRefs.has(url)) {
-        urlToRefs.set(url, []);
-      }
-      urlToRefs.get(url)!.push(ref);
-    }
+    const urlToRefs = Map.groupBy(references, (ref) => ref.value);
 
     // Check each unique URL once
     const uniqueUrls = Array.from(urlToRefs.keys());
