@@ -49,6 +49,20 @@ describe('DependencyValidator', () => {
     expect(results[0].valid).toBe(true);
   });
 
+  it('finds npm aliases by the alias and by the target package', async () => {
+    const valid = await writeManifestAndValidate(
+      'npm-aliases',
+      'package.json',
+      JSON.stringify({
+        dependencies: { shim: 'npm:es6-shim', react: '18.2.0' },
+        devDependencies: { typescript: 'npm:@typescript/typescript6@6.0.2' },
+      }),
+      ['typescript', '@typescript/typescript6', 'shim', 'es6-shim', 'react', 'typescript6']
+    );
+
+    expect(valid).toEqual([true, true, true, true, true, false]);
+  });
+
   it('marks unknown dependencies as invalid with default severity', async () => {
     const validator = new DependencyValidator();
     const config: DocFreshnessConfig = { rootDir: process.cwd(), manifestFiles: ['package.json'] };

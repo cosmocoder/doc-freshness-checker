@@ -35,7 +35,12 @@ const manifestFormats: Record<string, ManifestFormat> = {
   'package.json': {
     dependency: (content) => {
       const json = JSON.parse(content) as Record<string, Record<string, unknown>>;
-      return ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies'].flatMap((key) => Object.keys(json[key] || {}));
+      return ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies'].flatMap((key) =>
+        Object.entries(json[key] || {}).flatMap(([name, specifier]) => {
+          const aliasTarget = typeof specifier === 'string' && specifier.match(/^npm:(@?[^@]+)/)?.[1];
+          return aliasTarget ? [name, aliasTarget] : [name];
+        })
+      );
     },
     version: (content) => {
       const json = JSON.parse(content);
