@@ -66,7 +66,7 @@ export class GitChangeTracker {
     }
 
     try {
-      const output = this.git(['diff', '--name-only', `${fromCommit}..${toCommit}`]);
+      const output = this.git(['-c', 'core.quotePath=false', 'diff', '--name-only', '--relative', `${fromCommit}..${toCommit}`]);
       return output.split('\n').filter(Boolean);
     }
     catch {
@@ -84,7 +84,7 @@ export class GitChangeTracker {
 
     try {
       const isoDate = new Date(timestamp).toISOString();
-      const output = this.git(['log', `--since=${isoDate}`, '--name-only', '--pretty=format:']);
+      const output = this.git(['-c', 'core.quotePath=false', 'log', `--since=${isoDate}`, '--name-only', '--relative', '--pretty=format:']);
       const files = [...new Set(output.split('\n').filter(Boolean))];
       return files;
     }
