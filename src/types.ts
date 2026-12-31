@@ -107,7 +107,8 @@ export interface IncrementalConfig {
   enabled?: boolean;
 }
 
-export type ReporterType = 'console' | 'json' | 'markdown' | 'enhanced';
+export const REPORTER_TYPES = ['console', 'json', 'markdown', 'enhanced'] as const;
+export type ReporterType = (typeof REPORTER_TYPES)[number];
 
 export interface DocFreshnessConfig {
   rootDir?: string;

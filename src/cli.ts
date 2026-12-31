@@ -7,7 +7,8 @@ import { readFileSync, realpathSync } from 'fs';
 import { fileURLToPath } from 'url';
 import { dirname, join, resolve } from 'path';
 import { BUILT_IN_RULE_TYPES } from './config/defaults.js';
-import type { DocFreshnessConfig, ValidationResults } from './types.js';
+import { REPORTER_TYPES } from './types.js';
+import type { DocFreshnessConfig, ReporterType, ValidationResults } from './types.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -20,7 +21,7 @@ const packageJson: PackageJson = JSON.parse(readFileSync(join(__dirname, '..', '
 
 export interface CLIOptions {
   config?: string;
-  reporter?: string;
+  reporter?: ReporterType;
   output?: string;
   verbose?: boolean;
   only?: string;
@@ -53,7 +54,7 @@ export function createProgram(): Command {
     .description('Check documentation freshness and accuracy for any project')
     .version(packageJson.version)
     .option('-c, --config <path>', 'Path to config file')
-    .addOption(new Option('-r, --reporter <type>', 'Reporter type').choices(['console', 'json', 'markdown', 'enhanced']))
+    .addOption(new Option('-r, --reporter <type>', 'Reporter type').choices(REPORTER_TYPES))
     .option('-o, --output <path>', 'Output file path for reports')
     .option('-v, --verbose', 'Enable verbose logging')
     .option('--only <types>', 'Only check specific reference types (comma-separated)')
@@ -74,7 +75,7 @@ export function parseCliOptions(argv: string[]): CLIOptions {
 
 export function applyCliOverrides(config: DocFreshnessConfig, options: CLIOptions): void {
   if (options.reporter) {
-    config.reporters = [options.reporter as 'console' | 'json' | 'markdown' | 'enhanced'];
+    config.reporters = [options.reporter];
   }
   if (options.output) {
     config.outputPath = options.output;

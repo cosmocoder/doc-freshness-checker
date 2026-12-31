@@ -36,7 +36,7 @@ export class CodeSnippetValidator {
   async validateBatch(references: Reference[], _document: Document, config: DocFreshnessConfig): Promise<ValidationResult[]> {
     await this.buildIndex(config);
 
-    const ruleConfig = config.rules?.['code-snippet'] as CodeSnippetRuleConfig | undefined;
+    const ruleConfig = config.rules?.['code-snippet'];
     this.initCustomPatterns(ruleConfig);
     return Promise.all(
       references.map(async (ref) => {
@@ -92,7 +92,7 @@ export class CodeSnippetValidator {
 
   private async validateImport(ref: Reference, config: DocFreshnessConfig): Promise<ValidationResult> {
     const modulePath = ref.value;
-    const ruleConfig = config.rules?.['code-snippet'] as CodeSnippetRuleConfig | undefined;
+    const ruleConfig = config.rules?.['code-snippet'];
     const skipIllustrative = ruleConfig?.skipIllustrative !== false;
     const illustrative = isIllustrativePath(modulePath, this.customPatterns);
 
