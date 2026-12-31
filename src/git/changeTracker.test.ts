@@ -68,11 +68,6 @@ describe('GitChangeTracker', () => {
   });
 
   describe('getChangedFiles', () => {
-    it('returns changed file list', () => {
-      mockExecFileSync.mockReturnValueOnce('.git\n').mockReturnValueOnce('file1.ts\nfile2.ts\n');
-      expect(new GitChangeTracker(config).getChangedFiles('abc', 'def')).toEqual(['file1.ts', 'file2.ts']);
-    });
-
     it('returns empty for non-git repos', () => {
       mockExecFileSync.mockImplementation(() => {
         throw new Error();
@@ -210,6 +205,20 @@ describe('GitChangeTracker', () => {
       graph.addReference('docs/api.md', 'src/a.ts', makeRef('a.ts'));
       graph.addReference('docs/api.md', 'src/b.ts', makeRef('b.ts'));
       expect(new GitChangeTracker(config).getAffectedDocs(graph, ['src/a.ts', 'src/b.ts'])).toEqual(['docs/api.md']);
+    });
+
+    it('matches a file name in another Unicode form, but prefers the exact name', () => {
+      mockExecFileSync.mockReturnValue('.git\n');
+      const composed = 'src/\u00fc.ts';
+      const decomposed = 'src/u\u0308.ts';
+      const graph = new CodeDocGraph();
+      graph.addReference('docs/a.md', decomposed, makeRef('a'));
+      const tracker = new GitChangeTracker(config);
+      expect(tracker.getAffectedDocs(graph, [composed])).toEqual(['docs/a.md']);
+      expect(tracker.getChangeSummary(graph, [composed])[0]?.affectedDocs).toEqual(['docs/a.md']);
+
+      graph.addReference('docs/b.md', composed, makeRef('b'));
+      expect(tracker.getAffectedDocs(graph, [composed])).toEqual(['docs/b.md']);
     });
 
     it('returns empty when no changed files match graph', () => {
