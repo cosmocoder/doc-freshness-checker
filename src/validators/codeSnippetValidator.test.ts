@@ -578,6 +578,45 @@ describe('CodeSnippetValidator', () => {
       });
     });
 
+    it('prefers a real .js file that is not indexed, also through a star re-export', async () => {
+      const files = { 'src/a.js': '', 'src/a.ts': 'export const T = 1;', 'src/index.ts': "export * from './a.js';" };
+      await withTempSourceFiles(files, async (tempConfig) => {
+        const [direct, star] = await new CodeSnippetValidator().validateBatch(
+          [importRef('./src/a.js', 'named:T'), importRef('./src', 'named:T')],
+          doc,
+          tempConfig
+        );
+        expect(direct).toMatchObject({ skipped: true, resolvedPath: 'src/a.js' });
+        expect(star).toMatchObject({ skipped: true, resolvedPath: 'src/index.ts' });
+      });
+    });
+
+    it('resolves a folder to its index file, and accepts a folder itself only for Go', async () => {
+      await withTempSourceFiles({ 'pkg/index.ts': '', 'tools/a.go': '' }, async (tempConfig) => {
+        const goRef = makeRef('import', './tools', { language: 'go', linkText: '' });
+        const [indexed, folder, goFolder] = await new CodeSnippetValidator().validateBatch(
+          [importRef('./pkg'), importRef('./tools'), goRef],
+          doc,
+          tempConfig
+        );
+        expect(indexed.resolvedPath).toBe('pkg/index.ts');
+        expect(folder).toMatchObject({ valid: false, message: 'Import path not found: ./tools' });
+        expect(goFolder).toMatchObject({ valid: true, resolvedPath: 'tools' });
+      });
+    });
+
+    it('reports a named import of a default-only export, directly and through a star', async () => {
+      const files = { 'src/a.ts': 'export default function Hidden() {}', 'src/index.ts': "export * from './a';" };
+      await withTempSourceFiles(files, async (tempConfig) => {
+        const [direct, star, defaulted] = await new CodeSnippetValidator().validateBatch(
+          [importRef('./src/a', 'named:Hidden'), importRef('./src', 'named:Hidden'), importRef('./src/a', 'default:Hidden')],
+          doc,
+          tempConfig
+        );
+        expect([direct.valid, star.valid, defaulted.valid]).toEqual([false, false, true]);
+      });
+    });
+
     it('accepts an inline type import from extractor to validator', async () => {
       await withTempSourceFiles({ 'src/x.ts': 'export interface Qux {}' }, async (tempConfig) => {
         const content = ['```ts', "import { type Qux } from './src/x';", '```'].join('\n');

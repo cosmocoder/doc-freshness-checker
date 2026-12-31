@@ -183,13 +183,14 @@ export class SourceIndex {
         this.indexStarExports(starTargets, content, relativePath);
       }
     }
-    this.expandStarExports(starTargets);
+    this.expandStarExports(starTargets, rootDir);
   }
 
   private indexStarExports(starTargets: Map<string, string[]>, content: string, filePath: string): void {
     // Anchored to the line start, so that a commented-out statement does not count.
     const starPattern = /^[ \t]*export\s+(?:type\s+)?\*\s*(?:as\s+(\w+)\s+)?from\s*['"]([^'"]+)['"]/gm;
-    for (const [, namespace, specifier] of content.matchAll(starPattern)) {
+    const withoutBlockComments = content.replace(/^[ \t]*\/\*[\s\S]*?\*\//gm, '');
+    for (const [, namespace, specifier] of withoutBlockComments.matchAll(starPattern)) {
       if (namespace) {
         this.snapshot.exportsByFile.get(filePath)?.add(namespace);
       }
@@ -200,14 +201,19 @@ export class SourceIndex {
     }
   }
 
-  private expandStarExports(starTargets: Map<string, string[]>): void {
-    for (const [filePath] of starTargets) {
+  private expandStarExports(starTargets: Map<string, string[]>, rootDir: string): void {
+    const resolvedTargets = new Map(
+      Array.from(starTargets, ([filePath, specifiers]) => [
+        filePath,
+        specifiers.map((specifier) => this.resolveStarTarget(filePath, specifier, rootDir)),
+      ])
+    );
+    for (const filePath of resolvedTargets.keys()) {
       const exports = this.snapshot.exportsByFile.get(filePath);
       // A Set visits entries added during iteration, which follows chains and stops at cycles.
       const reachable = new Set([filePath]);
       for (const current of reachable) {
-        for (const specifier of starTargets.get(current) || []) {
-          const target = this.resolveStarTarget(current, specifier);
+        for (const target of resolvedTargets.get(current) || []) {
           if (!target) {
             this.snapshot.incompleteExports.add(filePath);
             continue;
@@ -223,11 +229,17 @@ export class SourceIndex {
     }
   }
 
-  private resolveStarTarget(fromFile: string, specifier: string): string | undefined {
+  private resolveStarTarget(fromFile: string, specifier: string, rootDir: string): string | undefined {
     if (!specifier.startsWith('.')) {
       return undefined;
     }
-    return moduleCandidates(path.join(path.dirname(fromFile), specifier))
+    const targetPath = path.join(path.dirname(fromFile), specifier);
+    // A real file that is not indexed wins over an indexed TypeScript file of the same name.
+    const isIndexed = this.snapshot.snippetFiles.has(targetPath);
+    if (!isIndexed && fs.statSync(path.join(rootDir, targetPath), { throwIfNoEntry: false })?.isFile()) {
+      return undefined;
+    }
+    return moduleCandidates(targetPath)
       .map((candidate) => path.normalize(candidate))
       .find((candidate) => this.snapshot.snippetFiles.has(candidate));
   }
@@ -538,7 +550,7 @@ export class SourceIndex {
       return exports;
     }
 
-    const directPattern = /export\s+(?:default\s+)?(?:async\s+)?(?:function|class|const|let|var|interface|type|enum)\s+(\w+)/g;
+    const directPattern = /export\s+(?:async\s+)?(?:function|class|const|let|var|interface|type|enum)\s+(\w+)/g;
     let match: RegExpExecArray | null;
     while ((match = directPattern.exec(content)) !== null) {
       exports.add(match[1]);
@@ -555,16 +567,7 @@ export class SourceIndex {
         }
       }
     }
-    const defaultPattern = /export\s+default\s+(\w+)\s*[;\n]/g;
-    while ((match = defaultPattern.exec(content)) !== null) {
-      exports.add(match[1]);
-      exports.add('default');
-    }
-    const defaultDeclarationPattern = /export\s+default\s+(?:async\s+)?(?:function|class)\b(?:\s+(\w+))?/g;
-    while ((match = defaultDeclarationPattern.exec(content)) !== null) {
-      if (match[1]) {
-        exports.add(match[1]);
-      }
+    if (/export\s+default\s+(?:\w+\s*[;\n]|(?:async\s+)?(?:function|class)\b)/.test(content)) {
       exports.add('default');
     }
     const commonJsPattern = /module\.exports\s*=\s*\{([^}]+)\}/g;

@@ -194,6 +194,16 @@ export class CodeSnippetValidator {
     const cleanPath = modulePath.replace(/^(?:\.\/|(?:\.\.\/)+)/, '');
     const baseDirs = ['', 'src/', 'lib/', 'app/'];
     const candidates = baseDirs.flatMap((base) => moduleCandidates(base + cleanPath));
+    const rootDir = config.rootDir || process.cwd();
+
+    // A real JavaScript file wins over an indexed TypeScript file of the same name.
+    if (/\.[cm]?jsx?$/.test(cleanPath)) {
+      for (const base of baseDirs) {
+        if (await this.isFile(path.join(rootDir, base + cleanPath))) {
+          return base + cleanPath;
+        }
+      }
+    }
 
     // Check indexed source files first (fast)
     for (const candidate of candidates) {
@@ -203,18 +213,24 @@ export class CodeSnippetValidator {
     }
 
     // Filesystem fallback
-    const rootDir = config.rootDir || process.cwd();
     for (const candidate of candidates) {
-      try {
-        await fs.promises.access(path.join(rootDir, candidate));
+      // A Go import path names a folder.
+      if (await this.isFile(path.join(rootDir, candidate), language === 'go')) {
         return candidate;
-      }
-      catch {
-        /* continue */
       }
     }
 
     return null;
+  }
+
+  private async isFile(filePath: string, allowFolder = false): Promise<boolean> {
+    try {
+      const stats = await fs.promises.stat(filePath);
+      return stats.isFile() || (allowFolder && stats.isDirectory());
+    }
+    catch {
+      return false;
+    }
   }
 
   private async resolvePythonImportPath(modulePath: string, config: DocFreshnessConfig): Promise<string | null> {

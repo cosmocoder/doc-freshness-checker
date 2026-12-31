@@ -262,7 +262,7 @@ describe('SourceIndex', () => {
         ]);
         expect(snapshot.interfaceKeys.get('Config')).toEqual(new Set(['first', 'nested', 'second']));
         expect(snapshot.exportsByFile.get('src/api.ts')).toEqual(
-          new Set(['calculate', 'arrow', 'Config', 'Named', 'Public', 'Shared', 'default', 'common', 'alias'])
+          new Set(['calculate', 'arrow', 'Config', 'Public', 'Shared', 'default', 'common', 'alias'])
         );
         expect(snapshot.exportsByFile.get('src/api.ts')?.has('Internal')).toBe(false);
         expect(snapshot.exportsByFile.get('src/api.py')).toEqual(new Set(['method', 'public_fn', 'Public']));
@@ -381,6 +381,40 @@ describe('SourceIndex', () => {
         expect(snapshot.exportsByFile.get('src/index.ts')).toEqual(new Set(['ns', 'A', 'Deep']));
         expect(snapshot.exportsByFile.get('src/deep/index.ts')).toEqual(new Set(['ns', 'A', 'Deep']));
         expect(snapshot.incompleteExports).toEqual(new Set());
+      }
+    );
+  });
+
+  it('indexes a default export only as default', async () => {
+    await withSources(
+      {
+        'fn.ts': 'export default async function Hidden() {}',
+        'cls.ts': 'export default class Hidden {}',
+        'name.ts': 'const Hidden = 1;\nexport default Hidden;',
+        'both.ts': 'export const Shown = 1;\nexport default Shown;',
+      },
+      async (rootDir) => {
+        const { exportsByFile } = await new SourceIndex().load({ rootDir, sourcePatterns: ['*.ts'] }, 'snippet');
+        expect(Object.fromEntries(exportsByFile)).toEqual({
+          'fn.ts': new Set(['default']),
+          'cls.ts': new Set(['default']),
+          'name.ts': new Set(['default']),
+          'both.ts': new Set(['Shown', 'default']),
+        });
+      }
+    );
+  });
+
+  it('ignores star exports in block comments', async () => {
+    await withSources(
+      {
+        'commented.ts': "/*\nexport * from 'pkg';\n*/\nexport const A = 1;",
+        'documented.ts': "/** All names. */ export * from './commented';\nconst glob = 'src/**';\nexport * from 'pkg';\n/* end */",
+      },
+      async (rootDir) => {
+        const snapshot = await new SourceIndex().load({ rootDir, sourcePatterns: ['*.ts'] }, 'snippet');
+        expect(snapshot.exportsByFile.get('documented.ts')).toEqual(new Set(['A']));
+        expect(snapshot.incompleteExports).toEqual(new Set(['documented.ts']));
       }
     );
   });
