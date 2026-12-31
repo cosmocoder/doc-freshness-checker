@@ -165,6 +165,18 @@ export class GitChangeTracker {
     }
   }
 
+  private findReferencingDocs(graph: CodeDocGraph, changedFile: string): Set<string> {
+    const docs = graph.getDocsReferencingCode(changedFile);
+    if (docs.size > 0 || !/\P{ASCII}/u.test(changedFile)) {
+      return docs;
+    }
+
+    // On macOS, Git and the file system can use different Unicode forms of the same name.
+    const normalizedName = changedFile.normalize();
+    const sameFile = graph.getAllCodeFiles().find((file) => file.normalize() === normalizedName);
+    return sameFile ? graph.getDocsReferencingCode(sameFile) : docs;
+  }
+
   /**
    * Determine which docs need re-checking based on code changes
    */
@@ -172,7 +184,7 @@ export class GitChangeTracker {
     const affectedDocs = new Set<string>();
 
     for (const changedFile of changedFiles) {
-      const docs = graph.getDocsReferencingCode(changedFile);
+      const docs = this.findReferencingDocs(graph, changedFile);
       for (const doc of docs) {
         affectedDocs.add(doc);
       }
@@ -188,7 +200,7 @@ export class GitChangeTracker {
     const summary: ChangeSummaryItem[] = [];
 
     for (const changedFile of changedFiles) {
-      const docs = graph.getDocsReferencingCode(changedFile);
+      const docs = this.findReferencingDocs(graph, changedFile);
       if (docs.size > 0) {
         const commitInfo = this.getFileCommitInfo(changedFile);
         summary.push({
