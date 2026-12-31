@@ -1,4 +1,5 @@
 import { BaseExtractor } from './baseExtractor.js';
+import { stripTypeModifier } from '../../utils/moduleSpecifiers.js';
 import type { Document, Reference, SupportedSnippetLanguage } from '../../types.js';
 
 const LANGUAGE_ALIASES: Record<SupportedSnippetLanguage, string[]> = {
@@ -570,7 +571,7 @@ export class CodeSnippetExtractor extends BaseExtractor {
 
     return body
       .split(',')
-      .map((s) => s.trim().split(' as ')[0].trim())
+      .map((s) => stripTypeModifier(s.trim()).split(' as ')[0].trim())
       .filter(Boolean);
   }
 

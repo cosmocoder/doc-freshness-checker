@@ -2,6 +2,7 @@ import fs from 'fs/promises';
 import os from 'os';
 import path from 'path';
 import { CodeSnippetValidator } from './codeSnippetValidator.js';
+import { CodeSnippetExtractor } from '../parsers/extractors/codeSnippetExtractor.js';
 import type { DocFreshnessConfig, Document, Reference } from '../types.js';
 
 function makeRef(kind: string, value: string, overrides: Partial<Reference> = {}): Reference {
@@ -548,5 +549,84 @@ describe('CodeSnippetValidator', () => {
     expect(keys).toBeInstanceOf(Map);
     expect(keys!.has('DocFreshnessConfig')).toBe(true);
     expect(keys!.get('DocFreshnessConfig')!.has('rootDir')).toBe(true);
+  });
+
+  describe('module resolution and re-exports', () => {
+    function importRef(value: string, ...importSpecifiers: string[]): Reference {
+      return makeRef('import', value, { importSpecifiers });
+    }
+
+    it.each([
+      ['./src/a.js', 'src/a.ts'],
+      ['./src/b.jsx', 'src/b.tsx'],
+      ['./src/c.mjs', 'src/c.mts'],
+      ['./src/d.cjs', 'src/d.cts'],
+    ])('resolves %s to %s', async (modulePath, source) => {
+      await withTempSourceFiles({ [source]: '' }, async (tempConfig) => {
+        const [result] = await new CodeSnippetValidator().validateBatch([importRef(modulePath)], doc, tempConfig);
+        expect(result.resolvedPath).toBe(source);
+      });
+    });
+
+    it('prefers a real .js file over the TypeScript source', async () => {
+      await withTempSourceFiles({ 'src/a.js': '', 'src/a.ts': '' }, async (tempConfig) => {
+        const [result] = await new CodeSnippetValidator().validateBatch([importRef('./src/a.js')], doc, {
+          ...tempConfig,
+          sourcePatterns: ['src/**/*.{js,ts}'],
+        });
+        expect(result.resolvedPath).toBe('src/a.js');
+      });
+    });
+
+    it('accepts an inline type import from extractor to validator', async () => {
+      await withTempSourceFiles({ 'src/x.ts': 'export interface Qux {}' }, async (tempConfig) => {
+        const content = ['```ts', "import { type Qux } from './src/x';", '```'].join('\n');
+        const refs = new CodeSnippetExtractor().extract({ ...doc, content });
+        const [result] = await new CodeSnippetValidator().validateBatch(refs, doc, tempConfig);
+        expect(refs.map((ref) => ref.linkText)).toEqual(['Qux']);
+        expect(result).toMatchObject({ valid: true, resolvedPath: 'src/x.ts' });
+      });
+    });
+
+    it('reports a missing symbol when every star re-export resolves', async () => {
+      const files = { 'src/index.ts': "export * from './a.js';", 'src/a.ts': 'export const A = 1;\nexport default A;' };
+      await withTempSourceFiles(files, async (tempConfig) => {
+        const [found, missing, defaulted] = await new CodeSnippetValidator().validateBatch(
+          [importRef('./src', 'named:A'), importRef('./src', 'named:Missing'), importRef('./src', 'default:A')],
+          doc,
+          tempConfig
+        );
+        expect(found.valid).toBe(true);
+        expect(missing).toMatchObject({ valid: false, message: 'Symbol(s) not exported from src/index.ts: Missing' });
+        expect(defaulted.valid).toBe(false);
+      });
+    });
+
+    it('skips named and default symbols of a resolved file that is not indexed', async () => {
+      await withTempSourceFiles({ 'src/m.mts': 'export const m = 1;' }, async (tempConfig) => {
+        const results = await new CodeSnippetValidator().validateBatch(
+          [importRef('./src/m.mjs', 'named:m'), importRef('./src/m.mjs', 'default:M')],
+          doc,
+          tempConfig
+        );
+        for (const result of results) {
+          expect(result).toMatchObject({ valid: true, skipped: true, resolvedPath: 'src/m.mts' });
+        }
+      });
+    });
+
+    it('skips missing named symbols, but not a missing default, when a star target is unknown', async () => {
+      await withTempSourceFiles({ 'src/index.ts': "export * from 'pkg';" }, async (tempConfig) => {
+        const [named, defaulted, both] = await new CodeSnippetValidator().validateBatch(
+          [importRef('./src', 'named:A'), importRef('./src', 'default:Main'), importRef('./src', 'default:Main', 'named:A')],
+          doc,
+          tempConfig
+        );
+        expect(named).toMatchObject({ valid: true, skipped: true, resolvedPath: 'src/index.ts' });
+        expect(named.message).toContain('A');
+        expect(defaulted.valid).toBe(false);
+        expect(both).toMatchObject({ valid: false, message: 'Symbol(s) not exported from src/index.ts: Main' });
+      });
+    });
   });
 });

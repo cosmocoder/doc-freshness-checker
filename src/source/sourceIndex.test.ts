@@ -353,4 +353,52 @@ describe('SourceIndex', () => {
       expect(snippet.getInterfaceKeys()).toBe(snapshot.interfaceKeys);
     });
   });
+
+  it('indexes type exports and inline type modifiers', async () => {
+    await withSources(
+      {
+        'a.ts': "export type { One };\nexport { type Two, type A as B, type, type as foo, foo as type } from './x';",
+        'b.ts': 'export type{Three}',
+      },
+      async (rootDir) => {
+        const { exportsByFile } = await new SourceIndex().load({ rootDir, sourcePatterns: ['*.ts'] }, 'snippet');
+        expect(exportsByFile.get('a.ts')).toEqual(new Set(['One', 'Two', 'B', 'type', 'foo']));
+        expect(exportsByFile.get('b.ts')).toEqual(new Set(['Three']));
+      }
+    );
+  });
+
+  it('follows star re-exports through chains and cycles without passing default on', async () => {
+    await withSources(
+      {
+        'src/index.ts': "export * from './a.js';\nexport * as ns from './b';\n// export * from './missing';\n * export * from 'x'",
+        'src/a.ts': "export type * from './deep';\nexport const A = 1;\nexport default A;",
+        'src/deep/index.ts': "export * from '..';\nexport interface Deep {}",
+        'src/b.ts': 'export const B = 1;',
+      },
+      async (rootDir) => {
+        const snapshot = await new SourceIndex().load({ rootDir, sourcePatterns: ['src/**/*.ts'] }, 'snippet');
+        expect(snapshot.exportsByFile.get('src/index.ts')).toEqual(new Set(['ns', 'A', 'Deep']));
+        expect(snapshot.exportsByFile.get('src/deep/index.ts')).toEqual(new Set(['ns', 'A', 'Deep']));
+        expect(snapshot.incompleteExports).toEqual(new Set());
+      }
+    );
+  });
+
+  it('records files whose star targets are not indexed, directly or transitively', async () => {
+    await withSources(
+      {
+        'external.ts': "export * from 'pkg';",
+        'outer.ts': "export * from './external';",
+        'unindexed.ts': "export * from './other.js';",
+        'other.js': 'export const Other = 1;',
+        'complete.ts': 'export const C = 1;',
+        'script.py': "export * from 'pkg'",
+      },
+      async (rootDir) => {
+        const snapshot = await new SourceIndex().load({ rootDir, sourcePatterns: ['*.{ts,py}'] }, 'snippet');
+        expect(snapshot.incompleteExports).toEqual(new Set(['external.ts', 'outer.ts', 'unindexed.ts']));
+      }
+    );
+  });
 });

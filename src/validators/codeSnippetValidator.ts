@@ -3,6 +3,7 @@ import path from 'path';
 import { SourceIndex } from '../source/sourceIndex.js';
 import type { SourceIndexSnapshot } from '../source/sourceIndex.js';
 import { isIllustrativePath, isIllustrativeSymbol, compilePatterns } from '../utils/illustrativePatterns.js';
+import { moduleCandidates } from '../utils/moduleSpecifiers.js';
 import { findSimilar } from '../utils/similarity.js';
 import { createIllustrativeSkippedResult, getRuleSeverity, severityForIllustrative } from '../utils/validation.js';
 import type {
@@ -28,6 +29,7 @@ export class CodeSnippetValidator {
   private functionSignatures: Map<string, FunctionSignature[]> | null = null;
   private interfaceKeys: Map<string, Set<string>> | null = null;
   private exportsByFile: Map<string, Set<string>> | null = null;
+  private incompleteExports: Set<string> | null = null;
   private customPatterns: RegExp[] = [];
 
   constructor();
@@ -84,6 +86,7 @@ export class CodeSnippetValidator {
     this.functionSignatures = snapshot.functionSignatures;
     this.interfaceKeys = snapshot.interfaceKeys;
     this.exportsByFile = snapshot.exportsByFile;
+    this.incompleteExports = snapshot.incompleteExports;
   }
 
   // ---------------------------------------------------------------------------
@@ -128,9 +131,22 @@ export class CodeSnippetValidator {
     const defaultSymbols = this.extractSpecifiersByPrefix(importSpecifiers, 'default:');
 
     if (namedSymbols.length > 0 || defaultSymbols.length > 0) {
+      if (!this.exportsByFile?.has(resolvedPath)) {
+        return {
+          reference: ref,
+          valid: true,
+          skipped: true,
+          message: `Cannot verify ${[...namedSymbols, ...defaultSymbols].join(', ')}: ${resolvedPath} is not in the source index`,
+          resolvedPath,
+        };
+      }
+
       const exports = this.getExportedSymbols(resolvedPath);
       const hasDefaultExport = exports.has('default');
-      const missingNamed = namedSymbols.filter((s) => !exports.has(s));
+      const absentNamed = namedSymbols.filter((s) => !exports.has(s));
+      // An unresolved star re-export can supply any name except `default`.
+      const unverified = this.incompleteExports?.has(resolvedPath) ? absentNamed.filter((s) => s !== 'default') : [];
+      const missingNamed = absentNamed.filter((s) => !unverified.includes(s));
       const missingDefault = defaultSymbols.length > 0 && !hasDefaultExport ? defaultSymbols : [];
       const missing = [...missingNamed, ...missingDefault];
 
@@ -155,6 +171,16 @@ export class CodeSnippetValidator {
           resolvedPath,
         };
       }
+
+      if (unverified.length > 0) {
+        return {
+          reference: ref,
+          valid: true,
+          skipped: true,
+          message: `Cannot verify ${unverified.join(', ')}: ${resolvedPath} re-exports a module that is not in the source index`,
+          resolvedPath,
+        };
+      }
     }
 
     return { reference: ref, valid: true, resolvedPath };
@@ -166,12 +192,8 @@ export class CodeSnippetValidator {
     }
 
     const cleanPath = modulePath.replace(/^(?:\.\/|(?:\.\.\/)+)/, '');
-    const extensions = ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs'];
     const baseDirs = ['', 'src/', 'lib/', 'app/'];
-    const candidates = baseDirs.flatMap((base) => {
-      const basePath = base + cleanPath;
-      return [basePath, ...extensions.flatMap((ext) => [basePath + ext, `${basePath}/index${ext}`])];
-    });
+    const candidates = baseDirs.flatMap((base) => moduleCandidates(base + cleanPath));
 
     // Check indexed source files first (fast)
     for (const candidate of candidates) {

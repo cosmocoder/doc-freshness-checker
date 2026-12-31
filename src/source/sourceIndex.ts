@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { glob } from 'node:fs/promises';
+import { moduleCandidates, stripTypeModifier } from '../utils/moduleSpecifiers.js';
 import type { IncrementalInput } from '../validators/incrementalInputs.js';
 import type {
   DocFreshnessConfig,
@@ -19,6 +20,8 @@ export interface SourceIndexSnapshot {
   functionSignatures: Map<string, FunctionSignature[]>;
   interfaceKeys: Map<string, Set<string>>;
   exportsByFile: Map<string, Set<string>>;
+  /** Files whose export list lacks the names of an unresolved `export * from`. */
+  incompleteExports: Set<string>;
   patternInputs: IncrementalInput[] | null;
 }
 
@@ -133,6 +136,7 @@ export class SourceIndex {
     functionSignatures: new Map(),
     interfaceKeys: new Map(),
     exportsByFile: new Map(),
+    incompleteExports: new Set(),
     patternInputs: null,
   };
   private readonly reads = new Map<string, Promise<string>>();
@@ -166,6 +170,7 @@ export class SourceIndex {
     const rootDir = config.rootDir || process.cwd();
     const patterns = config.sourcePatterns || SNIPPET_FALLBACK;
     const files = await this.findFiles(patterns, rootDir, SNIPPET_IGNORES);
+    const starTargets = new Map<string, string[]>();
     for (const file of files) {
       const content = await this.read(file);
       const relativePath = path.relative(rootDir, file);
@@ -174,7 +179,57 @@ export class SourceIndex {
       this.indexFunctionSignatures(this.snapshot.functionSignatures, content, relativePath, language);
       this.indexInterfaceDefinitions(this.snapshot.interfaceKeys, content, language);
       this.snapshot.exportsByFile.set(relativePath, this.extractExports(content, language));
+      if (language === 'javascript' || language === 'typescript') {
+        this.indexStarExports(starTargets, content, relativePath);
+      }
     }
+    this.expandStarExports(starTargets);
+  }
+
+  private indexStarExports(starTargets: Map<string, string[]>, content: string, filePath: string): void {
+    // Anchored to the line start, so that a commented-out statement does not count.
+    const starPattern = /^[ \t]*export\s+(?:type\s+)?\*\s*(?:as\s+(\w+)\s+)?from\s*['"]([^'"]+)['"]/gm;
+    for (const [, namespace, specifier] of content.matchAll(starPattern)) {
+      if (namespace) {
+        this.snapshot.exportsByFile.get(filePath)?.add(namespace);
+      }
+      else {
+        const targets = starTargets.get(filePath) || [];
+        starTargets.set(filePath, [...targets, specifier]);
+      }
+    }
+  }
+
+  private expandStarExports(starTargets: Map<string, string[]>): void {
+    for (const [filePath] of starTargets) {
+      const exports = this.snapshot.exportsByFile.get(filePath);
+      // A Set visits entries added during iteration, which follows chains and stops at cycles.
+      const reachable = new Set([filePath]);
+      for (const current of reachable) {
+        for (const specifier of starTargets.get(current) || []) {
+          const target = this.resolveStarTarget(current, specifier);
+          if (!target) {
+            this.snapshot.incompleteExports.add(filePath);
+            continue;
+          }
+          reachable.add(target);
+          for (const name of this.snapshot.exportsByFile.get(target) || []) {
+            if (name !== 'default') {
+              exports?.add(name);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  private resolveStarTarget(fromFile: string, specifier: string): string | undefined {
+    if (!specifier.startsWith('.')) {
+      return undefined;
+    }
+    return moduleCandidates(path.join(path.dirname(fromFile), specifier))
+      .map((candidate) => path.normalize(candidate))
+      .find((candidate) => this.snapshot.snippetFiles.has(candidate));
   }
 
   private patternFallback(): string[] {
@@ -488,11 +543,10 @@ export class SourceIndex {
     while ((match = directPattern.exec(content)) !== null) {
       exports.add(match[1]);
     }
-    const namedPattern = /export\s*\{([^}]+)\}/g;
+    const namedPattern = /export\s*(?:type\s*)?\{([^}]+)\}/g;
     while ((match = namedPattern.exec(content)) !== null) {
       for (const item of match[1].split(',')) {
-        const exported = item
-          .trim()
+        const exported = stripTypeModifier(item.trim())
           .split(/\s+as\s+/)
           .at(-1)
           ?.trim();
