@@ -143,4 +143,35 @@ describe('DirectoryStructureExtractor', () => {
     const illustrative = refs.filter((r) => r.isIllustrative);
     expect(illustrative.some((r) => r.value.includes('custom-example'))).toBe(true);
   });
+
+  it.each([
+    ['markdown', ['Intro.', '', '```', 'src/', '', '└── index.ts', '```', '```', 'lib/', '└── util.ts', '```'], [4, 6, 9, 10]],
+    [
+      'restructuredtext',
+      [
+        'Intro.',
+        '',
+        '.. code-block::',
+        '',
+        '',
+        '   src/',
+        '   └── index.ts',
+        '',
+        'Text.',
+        '',
+        '.. code-block::',
+        '',
+        '   lib/',
+        '   └── util.ts',
+      ],
+      [6, 7, 13, 14],
+    ],
+    ['asciidoc', ['Intro.', '', '----', 'src/', '', '└── index.ts', '----', '----', 'lib/', '└── util.ts', '----'], [4, 6, 9, 10]],
+  ] as const)('reports the line of each path in %s', (format, lines, expected) => {
+    const refs = extractor.extract({ ...makeDoc(lines.join('\n')), format });
+
+    expect(refs.map((r) => [r.value, r.lineNumber])).toEqual(
+      ['src', 'src/index.ts', 'lib', 'lib/util.ts'].map((value, index) => [value, expected[index]])
+    );
+  });
 });

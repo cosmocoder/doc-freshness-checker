@@ -316,4 +316,41 @@ describe('CodeSnippetExtractor', () => {
     expect(refs[0].language).toBe('typescript');
     expect(refs[1].language).toBe('python');
   });
+
+  it('reports the line of each reference in two code blocks', () => {
+    const doc = makeDoc(
+      [
+        '# Guide',
+        '',
+        '```ts',
+        "import { A } from './a';",
+        '',
+        'createUser(a, b);',
+        'const options: Options = { db: 1 };',
+        '```',
+        'Text.',
+        '```python',
+        'x = 1',
+        'from b import B',
+        '```',
+      ].join('\n')
+    );
+
+    expect(extractor.extract(doc).map((r) => [r.kind, r.value, r.lineNumber])).toEqual([
+      ['import', './a', 4],
+      ['function-call', 'createUser', 6],
+      ['config-keys', 'db', 7],
+      ['import', 'b', 12],
+    ]);
+  });
+
+  it('reports the line of each path in a grouped Go import', () => {
+    const doc = makeDoc(['Intro.', '```go', 'import (', '\t"fmt"', '', '\t"os"', ')', '```'].join('\n'));
+    const refs = extractor.extract(doc).filter((r) => r.kind === 'import');
+
+    expect(refs.map((r) => [r.value, r.lineNumber])).toEqual([
+      ['fmt', 4],
+      ['os', 6],
+    ]);
+  });
 });

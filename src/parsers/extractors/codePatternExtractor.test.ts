@@ -61,4 +61,16 @@ describe('CodePatternExtractor', () => {
     expect(refs.some((r) => r.language === 'go')).toBe(true);
     expect(refs.map((r) => r.value)).toContain('ServerConfig');
   });
+
+  it('reports the line of each symbol in two code blocks', () => {
+    const doc = makeDoc(
+      ['# Guide', '', '```ts', 'class First {}', '', 'class Second {}', '```', 'Text.', '```python', 'class Third:', '```'].join('\n')
+    );
+
+    expect(extractor.extract(doc).map((r) => [r.value, r.lineNumber])).toEqual([
+      ['First', 4],
+      ['Second', 6],
+      ['Third', 10],
+    ]);
+  });
 });
