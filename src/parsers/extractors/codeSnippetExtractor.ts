@@ -205,7 +205,7 @@ export class CodeSnippetExtractor extends BaseExtractor {
       }
 
       const blockContent = blockMatch[2];
-      const blockLine = this.findLineNumber(document.content, blockMatch.index);
+      const blockLine = this.findLineNumber(document.content, blockMatch.index) + 1;
 
       references.push(...this.extractImports(blockContent, lang, blockLine, document));
       references.push(...this.extractFunctionCalls(blockContent, lang, blockLine, document));
@@ -352,10 +352,11 @@ export class CodeSnippetExtractor extends BaseExtractor {
     const groupPattern = /import[ \t]*\(([^()]*)\)/g;
     while ((match = groupPattern.exec(content)) !== null) {
       const body = match[1];
+      const bodyStart = match.index + match[0].length - body.length - 1;
       const pathPattern = /"([^"]+)"/g;
       let pathMatch: RegExpExecArray | null;
       while ((pathMatch = pathPattern.exec(body)) !== null) {
-        const lineInBlock = content.substring(0, match.index).split('\n').length - 1;
+        const lineInBlock = content.substring(0, bodyStart + pathMatch.index).split('\n').length - 1;
         refs.push({
           type: this.type,
           kind: 'import',

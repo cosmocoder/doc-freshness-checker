@@ -61,4 +61,28 @@ describe('CodePatternExtractor', () => {
     expect(refs.some((r) => r.language === 'go')).toBe(true);
     expect(refs.map((r) => r.value)).toContain('ServerConfig');
   });
+
+  it('reports the line of each symbol in two code blocks', () => {
+    const doc = makeDoc(
+      ['# Guide', '', '```ts', 'class First {}', '', 'class Second {}', '```', 'Text.', '```python', 'class Third:', '```'].join('\n')
+    );
+
+    expect(extractor.extract(doc).map((r) => [r.value, r.lineNumber])).toEqual([
+      ['First', 4],
+      ['Second', 6],
+      ['Third', 10],
+    ]);
+  });
+
+  it('reports the line of the symbol name when a match covers several lines', () => {
+    const doc = makeDoc(['```ts', 'export {', '  Widget,', '};', '```'].join('\n'));
+
+    expect(extractor.extract(doc).map((r) => [r.value, r.lineNumber])).toEqual([['Widget', 3]]);
+  });
+
+  it('accepts a configured pattern that already has the d flag', () => {
+    const custom = new CodePatternExtractor({ languagePatterns: { typescript: [{ regex: /\bmodule\s+(\w+)/dg, kind: 'module' }] } });
+
+    expect(custom.extract(makeDoc('```ts\nmodule Api\n```')).map((r) => [r.value, r.lineNumber])).toEqual([['Api', 2]]);
+  });
 });

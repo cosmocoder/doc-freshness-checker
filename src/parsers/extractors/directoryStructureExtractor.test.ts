@@ -88,36 +88,6 @@ describe('DirectoryStructureExtractor', () => {
     expect(values).toContain('project/config.ts');
   });
 
-  it('extracts from restructuredtext format', () => {
-    const content = ['.. code-block::', '', '   project/', '   ├── src/', '   │   └── main.ts', '   └── README.md'].join('\n');
-
-    const doc = {
-      path: 'docs/test.rst',
-      absolutePath: '/project/docs/test.rst',
-      content,
-      format: 'restructuredtext' as const,
-      lines: content.split('\n'),
-      references: [],
-    };
-    const refs = extractor.extract(doc);
-    expect(refs.length).toBeGreaterThan(0);
-  });
-
-  it('extracts from asciidoc format', () => {
-    const content = ['----', 'project/', '├── src/', '│   └── main.ts', '----'].join('\n');
-
-    const doc = {
-      path: 'docs/test.adoc',
-      absolutePath: '/project/docs/test.adoc',
-      content,
-      format: 'asciidoc' as const,
-      lines: content.split('\n'),
-      references: [],
-    };
-    const refs = extractor.extract(doc);
-    expect(refs.length).toBeGreaterThan(0);
-  });
-
   it('handles plaintext format with fallback to markdown pattern', () => {
     const tree = ['```', 'app/', '├── main.py', '```'].join('\n');
 
@@ -142,5 +112,36 @@ describe('DirectoryStructureExtractor', () => {
     const refs = ext.extract(makeDoc(tree));
     const illustrative = refs.filter((r) => r.isIllustrative);
     expect(illustrative.some((r) => r.value.includes('custom-example'))).toBe(true);
+  });
+
+  it.each([
+    ['markdown', ['Intro.', '', '```', 'src/', '', '└── index.ts', '```', '```', 'lib/', '└── util.ts', '```'], [4, 6, 9, 10]],
+    [
+      'restructuredtext',
+      [
+        'Intro.',
+        '',
+        '.. code-block::',
+        '',
+        '',
+        '   src/',
+        '   └── index.ts',
+        '',
+        'Text.',
+        '',
+        '.. code-block::',
+        '',
+        '   lib/',
+        '   └── util.ts',
+      ],
+      [6, 7, 13, 14],
+    ],
+    ['asciidoc', ['Intro.', '', '----', 'src/', '', '└── index.ts', '----', '----', 'lib/', '└── util.ts', '----'], [4, 6, 9, 10]],
+  ] as const)('reports the line of each path in %s', (format, lines, expected) => {
+    const refs = extractor.extract({ ...makeDoc(lines.join('\n')), format });
+
+    expect(refs.map((r) => [r.value, r.lineNumber])).toEqual(
+      ['src', 'src/index.ts', 'lib', 'lib/util.ts'].map((value, index) => [value, expected[index]])
+    );
   });
 });

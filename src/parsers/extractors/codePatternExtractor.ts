@@ -78,17 +78,18 @@ export class CodePatternExtractor extends BaseExtractor {
     let blockMatch: RegExpExecArray | null;
     while ((blockMatch = codeBlockPattern.exec(document.content)) !== null) {
       const blockContent = blockMatch[1];
-      const blockLine = this.findLineNumber(document.content, blockMatch.index);
+      const contentStart = blockMatch.index + blockMatch[0].indexOf('\n') + 1;
       const detectedLang = this.detectLanguage(blockMatch[0]);
 
       const patterns = this.languagePatterns[detectedLang] || this.languagePatterns.javascript;
 
       for (const { regex, kind } of patterns) {
         let match: RegExpExecArray | null;
-        // Clone regex to avoid state issues
-        const re = new RegExp(regex.source, regex.flags);
+        // Clone regex to avoid state issues, and add the `d` flag for the position of the name
+        const re = new RegExp(regex.source, regex.flags.replace('d', '') + 'd');
         while ((match = re.exec(blockContent)) !== null) {
           const symbolName = match[1];
+          const nameStart = contentStart + (match.indices?.[1]?.[0] ?? match.index);
           const illustrative = isIllustrativeSymbol(symbolName);
 
           references.push({
@@ -96,7 +97,7 @@ export class CodePatternExtractor extends BaseExtractor {
             kind,
             language: detectedLang,
             value: symbolName,
-            lineNumber: blockLine,
+            lineNumber: this.findLineNumber(document.content, nameStart),
             raw: match[0],
             sourceFile: document.path,
             ...(illustrative && { isIllustrative: true }),

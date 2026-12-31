@@ -27,9 +27,9 @@ export class DirectoryStructureExtractor extends BaseExtractor {
 
     // Match fenced code blocks that look like directory trees
     const codeBlockPatterns: PatternMap = {
-      markdown: /```(?:\w*)\n([\s\S]*?)```/g,
-      restructuredtext: /\.\.\s+code-block::\s*\n\n((?:[ ]{3,}[^\n]*\n?)+)/g,
-      asciidoc: /----\n([\s\S]*?)----/g,
+      markdown: /```(?:\w*)\n([\s\S]*?)```/dg,
+      restructuredtext: /\.\.\s+code-block::\s*\n\n((?:[ ]{3,}[^\n]*\n?)+)/dg,
+      asciidoc: /----\n([\s\S]*?)----/dg,
     };
 
     const codeBlockPattern = codeBlockPatterns[document.format] || codeBlockPatterns.markdown;
@@ -47,15 +47,16 @@ export class DirectoryStructureExtractor extends BaseExtractor {
         blockContent.includes('`--');
 
       if (hasTreeChars) {
-        const blockLine = this.findLineNumber(document.content, blockMatch.index);
+        const contentStart = blockMatch.indices?.[1]?.[0] ?? blockMatch.index;
+        const blockLine = this.findLineNumber(document.content, contentStart);
         const paths = this.parseTreeStructure(blockContent);
 
-        for (const fullPath of paths) {
+        for (const { fullPath, lineIndex } of paths) {
           const illustrative = isIllustrativePath(fullPath, this.customPatterns);
           references.push({
             type: this.type,
             value: fullPath,
-            lineNumber: blockLine,
+            lineNumber: blockLine + lineIndex,
             raw: fullPath,
             sourceFile: document.path,
             ...(illustrative && { isIllustrative: true }),
@@ -70,15 +71,15 @@ export class DirectoryStructureExtractor extends BaseExtractor {
   /**
    * Parse a directory tree and reconstruct full paths
    */
-  private parseTreeStructure(blockContent: string): string[] {
-    const paths: string[] = [];
+  private parseTreeStructure(blockContent: string): Array<{ fullPath: string; lineIndex: number }> {
+    const paths: Array<{ fullPath: string; lineIndex: number }> = [];
     const lines = blockContent.split('\n');
 
     // Stack to track current path at each depth level
     // Each entry: { depth: number, name: string }
     const pathStack: Array<{ depth: number; name: string }> = [];
 
-    for (const line of lines) {
+    for (const [lineIndex, line] of lines.entries()) {
       if (!line.trim()) {
         continue;
       }
@@ -111,7 +112,7 @@ export class DirectoryStructureExtractor extends BaseExtractor {
 
       // Only add paths that look like real files/directories
       if (this.isValidPath(fullPath)) {
-        paths.push(fullPath);
+        paths.push({ fullPath, lineIndex });
       }
     }
 
