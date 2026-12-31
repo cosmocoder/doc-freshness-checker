@@ -1,7 +1,18 @@
 import path from 'path';
 import { getIncrementalInputProvider } from './incrementalInputs.js';
 import type { IncrementalInput, IncrementalInputProvider } from './incrementalInputs.js';
-import type { BaseValidator, DocFreshnessConfig, Document, DocumentIssues, Reference, ValidationResults } from '../types.js';
+import type {
+  BaseValidator,
+  DocFreshnessConfig,
+  Document,
+  DocumentIssues,
+  Reference,
+  Severity,
+  ValidationResult,
+  ValidationResults,
+} from '../types.js';
+
+type ResultBucket = Severity | 'valid' | 'skipped';
 
 /**
  * Orchestrates validation of extracted references
@@ -182,11 +193,7 @@ export class ValidationEngine {
     return Map.groupBy(references, (ref) => ref.type);
   }
 
-  private classifyResult(result: {
-    skipped?: boolean;
-    valid: boolean;
-    severity?: 'error' | 'warning' | 'info';
-  }): 'valid' | 'error' | 'warning' | 'info' | 'skipped' {
+  private classifyResult(result: ValidationResult): ResultBucket {
     if (result.skipped) {
       return 'skipped';
     }
@@ -205,7 +212,7 @@ export class ValidationEngine {
     return 'warning';
   }
 
-  private incrementSummary(results: ValidationResults, bucket: 'valid' | 'error' | 'warning' | 'info' | 'skipped'): void {
+  private incrementSummary(results: ValidationResults, bucket: ResultBucket): void {
     results.summary.total++;
     switch (bucket) {
       case 'valid':
