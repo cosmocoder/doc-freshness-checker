@@ -89,6 +89,7 @@ jobs:
         with:
           name: doc-freshness-report
           path: .doc-freshness-reports/
+          include-hidden-files: true
 
       - name: Add PR Comment
         if: github.event_name == 'pull_request' && steps.check.outputs.has_issues == 'true'
