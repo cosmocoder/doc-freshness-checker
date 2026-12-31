@@ -55,4 +55,17 @@ describe('findSimilar', () => {
     expect(findSimilar('abc', ['abd'], 1)).toBe('abd');
     expect(findSimilar('abc', ['xyz'], 1)).toBeNull();
   });
+
+  it.each([
+    ['abc', ['abcdef'], 'abcdef'],
+    ['abcdef', ['abc'], 'abc'],
+    ['abc', ['abcdefg'], null],
+    ['abcdefg', ['abc'], null],
+    ['abc', ['abd', 'abe'], 'abd'],
+    ['abc', ['abe', 'abd'], 'abe'],
+    // '\u0130' lowercases to two code units
+    ['\u0130\u0130\u0130\u0130', ['i\u0307i\u0307i\u0307ix'], 'i\u0307i\u0307i\u0307ix'],
+  ])('findSimilar(%s, %j) => %s', (target, candidates, expected) => {
+    expect(findSimilar(target, candidates)).toBe(expected);
+  });
 });

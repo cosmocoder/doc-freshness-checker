@@ -19,6 +19,10 @@ export function findSimilar(target: string, candidates: string[], maxDistance: n
       return candidate;
     }
 
+    if (Math.abs(targetLower.length - candidateLower.length) > maxDistance) {
+      continue;
+    }
+
     const distance = levenshteinDistance(targetLower, candidateLower);
 
     if (distance < bestDistance && distance <= maxDistance) {
