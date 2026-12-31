@@ -106,11 +106,9 @@ export class GitChangeTracker {
 
     try {
       const sinceDate = new Date(sinceMs).toISOString();
-      const output = this.git(['log', '--oneline', `--since=${sinceDate}`, '--', filePath]);
-      if (!output) {
-        return 0;
-      }
-      return output.split('\n').filter(Boolean).length;
+      const output = this.git(['log', '--format=%ct', `--since=${sinceDate}`, '--', filePath]);
+      // `--since` includes commits at the given second. A later cutoff would stop the walk too early when timestamps go backward.
+      return output.split('\n').filter((timestamp) => timestamp && Number(timestamp) * 1000 > sinceMs).length;
     }
     catch {
       return 0;
