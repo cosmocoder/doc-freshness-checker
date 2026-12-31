@@ -125,33 +125,13 @@ export class FreshnessScorer {
     // Calculate decay based on time difference
     const daysDiff = (maxCodeTimestamp - docCommitInfo.timestamp) / (1000 * 60 * 60 * 24);
 
-    // Score decays: 100 at 0 days, ~50 at 30 days, ~25 at 90 days
     const decayRate = 0.02;
     return Math.max(0, Math.round(100 * Math.exp(-decayRate * daysDiff)));
   }
 
   /**
-   * Calculate score based on how frequently referenced code changed
-   * **since the doc was last updated**.
-   *
-   * This is a soft risk signal, not a hard penalty.  Many commits to a
-   * referenced file don't necessarily mean the doc is wrong — the
-   * specific symbols / paths it references may be untouched.  Actual
-   * reference breakage is caught by `referenceValidity` (0.4 weight).
-   *
-   * Only commits that occurred *after* the doc's last commit are
-   * counted, so updating the doc resets the counter to zero.  The score
-   * uses a gentle exponential decay with a floor of 40:
-   *
-   *   score = FLOOR + (100 − FLOOR) × e^(−DECAY × postDocCommits)
-   *
-   * With FLOOR=40, DECAY=0.03:
-   *    0 post-doc commits → 100   (doc is up-to-date)
-   *    5  → ~92
-   *   10  → ~84
-   *   20  → ~73
-   *   40  → ~58
-   *  100  → ~43
+   * Only commits after the doc's last commit count, because a doc update resets the risk.
+   * The score has a floor: churn is a risk signal and does not prove that the doc is wrong.
    */
   private calculateChangeFrequencyScore(doc: Document, gitTracker: GitChangeTracker | null, graph: CodeDocGraph | null): number {
     if (!gitTracker?.isGitRepo()) {
@@ -172,7 +152,6 @@ export class FreshnessScorer {
     const FLOOR = 40;
     const DECAY_RATE = 0.03;
 
-    // Count commits to each referenced code file that happened AFTER the doc commit
     let maxPostDocCommits = 0;
     for (const codeFile of referencedFiles) {
       const commits = gitTracker.getFileCommitCount(codeFile, docCommitInfo.timestamp);
@@ -186,7 +165,6 @@ export class FreshnessScorer {
       return 100;
     }
 
-    // Gentle decay with floor: high churn is a risk signal, not a certainty of staleness
     return Math.max(FLOOR, Math.round(FLOOR + (100 - FLOOR) * Math.exp(-DECAY_RATE * maxPostDocCommits)));
   }
 

@@ -325,43 +325,20 @@ describe('FreshnessScorer', () => {
       expect(score.factors.codeChangeFrequency).toBe(100);
     });
 
-    it('returns high score for few post-doc commits (gentle risk signal)', () => {
+    it.each([
+      ['returns high score for few post-doc commits (gentle risk signal)', 5, 89, 95],
+      ['returns moderate score for medium post-doc churn', 20, 69, 77],
+      ['never drops below the floor (40) even for extreme churn', 200, 40, 44],
+    ])('%s', (_name, commits, min, max) => {
       const tracker = makeMockGitTracker({
         getFileCommitInfo: () => docCommit,
-        getFileCommitCount: () => 5,
+        getFileCommitCount: () => commits,
       });
       const graph = new CodeDocGraph();
       graph.addReference('doc.md', 'src/a.ts', makeRef('file-path', 'a.ts'));
       const score = scorer.calculateDocScore(makeDoc('doc.md'), emptyResults, tracker, graph);
-      // 40 + 60 * exp(-0.03 * 5) ≈ 92
-      expect(score.factors.codeChangeFrequency).toBeGreaterThan(88);
-      expect(score.factors.codeChangeFrequency).toBeLessThan(96);
-    });
-
-    it('returns moderate score for medium post-doc churn', () => {
-      const tracker = makeMockGitTracker({
-        getFileCommitInfo: () => docCommit,
-        getFileCommitCount: () => 20,
-      });
-      const graph = new CodeDocGraph();
-      graph.addReference('doc.md', 'src/a.ts', makeRef('file-path', 'a.ts'));
-      const score = scorer.calculateDocScore(makeDoc('doc.md'), emptyResults, tracker, graph);
-      // 40 + 60 * exp(-0.03 * 20) ≈ 73
-      expect(score.factors.codeChangeFrequency).toBeGreaterThan(68);
-      expect(score.factors.codeChangeFrequency).toBeLessThan(78);
-    });
-
-    it('never drops below the floor (40) even for extreme churn', () => {
-      const tracker = makeMockGitTracker({
-        getFileCommitInfo: () => docCommit,
-        getFileCommitCount: () => 200,
-      });
-      const graph = new CodeDocGraph();
-      graph.addReference('doc.md', 'src/a.ts', makeRef('file-path', 'a.ts'));
-      const score = scorer.calculateDocScore(makeDoc('doc.md'), emptyResults, tracker, graph);
-      // 40 + 60 * exp(-0.03 * 200) ≈ 40 + 0.15 ≈ 40
-      expect(score.factors.codeChangeFrequency).toBeGreaterThanOrEqual(40);
-      expect(score.factors.codeChangeFrequency).toBeLessThan(45);
+      expect(score.factors.codeChangeFrequency).toBeGreaterThanOrEqual(min);
+      expect(score.factors.codeChangeFrequency).toBeLessThanOrEqual(max);
     });
 
     it('uses the max post-doc commit count across multiple referenced files', () => {

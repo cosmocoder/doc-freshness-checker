@@ -85,7 +85,6 @@ export async function run(config: DocFreshnessConfig): Promise<ValidationResults
   validateConfig(config);
   const cacheManager = new CacheManager(config);
 
-  // Show config file status in verbose mode
   if (config.verbose) {
     if (config._configFile) {
       console.log(`Using config file: ${config._configFile}`);
@@ -98,7 +97,6 @@ export async function run(config: DocFreshnessConfig): Promise<ValidationResults
     }
   }
 
-  // Clear cache if requested
   if (config.clearCache) {
     await cacheManager.clearCache();
     if (config.verbose) {
@@ -106,11 +104,9 @@ export async function run(config: DocFreshnessConfig): Promise<ValidationResults
     }
   }
 
-  // Initialize components
   const parser = new DocumentParser(config);
   const validationEngine = new ValidationEngine(config);
 
-  // Register extractors
   parser.registerExtractor(new FilePathExtractor());
   parser.registerExtractor(new VersionExtractor(config));
   parser.registerExtractor(new DirectoryStructureExtractor());
@@ -119,14 +115,12 @@ export async function run(config: DocFreshnessConfig): Promise<ValidationResults
   parser.registerExtractor(new DependencyExtractor(config));
   parser.registerExtractor(new CodeSnippetExtractor());
 
-  // Register custom extractors
   if (config.customExtractors) {
     for (const extractor of config.customExtractors) {
       parser.registerExtractor(extractor);
     }
   }
 
-  // Register validators
   const sourceIndex = new SourceIndex();
   const sourceValidators = createSourceValidators(sourceIndex);
   const codePatternValidator = sourceValidators.pattern;
@@ -149,17 +143,14 @@ export async function run(config: DocFreshnessConfig): Promise<ValidationResults
     validationEngine.registerValidator(type, builtInValidators[type]);
   }
 
-  // Register custom validators
   if (config.customValidators) {
     for (const [type, validator] of Object.entries(config.customValidators)) {
       validationEngine.registerValidator(type, validator);
     }
   }
 
-  // Load URL cache if available
   urlValidator.loadCache(await cacheManager.loadUrlCache());
 
-  // Parse documents
   if (config.verbose) {
     console.log('Scanning documentation files...');
   }
@@ -171,7 +162,6 @@ export async function run(config: DocFreshnessConfig): Promise<ValidationResults
     console.log(`Found ${allDocuments.length} documentation files.`);
   }
 
-  // Apply incremental checking if enabled
   let incrementalChecker: IncrementalChecker | null = null;
   if (config.incremental?.enabled && allDocuments.length > 0) {
     if (cacheManager.policy.enabled) {
@@ -199,7 +189,6 @@ export async function run(config: DocFreshnessConfig): Promise<ValidationResults
     console.log(`Extracted ${totalRefs} references.`);
   }
 
-  // Validate references
   if (config.verbose) {
     console.log('Validating references...');
   }
@@ -215,7 +204,6 @@ export async function run(config: DocFreshnessConfig): Promise<ValidationResults
     }
   }
 
-  // Build graph if enabled
   let graph: CodeDocGraph | null = null;
   let gitTracker: GitChangeTracker | null = null;
   let freshnessScores: ProjectScores | null = null;
@@ -227,25 +215,21 @@ export async function run(config: DocFreshnessConfig): Promise<ValidationResults
     const sourceSnapshot = await sourceIndex.load(config, 'pattern');
     sourceIndexLoadedByGraph = true;
 
-    // Build graph
     const graphBuilder = new GraphBuilder(config);
     graph = await graphBuilder.buildGraph(allDocuments, sourceSnapshot.symbols);
 
-    // Calculate freshness scores if enabled
     if (config.freshnessScoring?.enabled) {
       const scorer = new FreshnessScorer(config);
       freshnessScores = scorer.calculateProjectScores(allDocuments, results, gitTracker, graph);
     }
   }
 
-  // Run vector search if enabled
   if (config.vectorSearch?.enabled) {
     // Always show this message since embedding generation can take time
     console.log('🔍 Running semantic analysis (this may take a moment on first run)...');
 
     const vectorSearch = new VectorSearch(config, cacheManager);
 
-    // Index documentation
     if (config.verbose) {
       console.log('  Indexing documentation sections...');
     }
@@ -268,7 +252,6 @@ export async function run(config: DocFreshnessConfig): Promise<ValidationResults
       await vectorSearch.indexCodeComments(codeFiles);
     }
 
-    // Find mismatches
     if (config.verbose) {
       console.log('  Finding semantic mismatches...');
     }
@@ -281,13 +264,11 @@ export async function run(config: DocFreshnessConfig): Promise<ValidationResults
       console.log(`  Found ${vectorMismatches.length} potential semantic mismatches.`);
     }
 
-    // Add vector mismatches to results
     if (vectorMismatches.length > 0) {
       results.vectorMismatches = vectorMismatches;
     }
   }
 
-  // Generate reports
   await generateReports(results, config, graph, gitTracker, freshnessScores);
 
   // Persist only after validation and reporting complete; findings make the next run revalidate everything.
