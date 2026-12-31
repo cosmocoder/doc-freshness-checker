@@ -194,7 +194,7 @@ Extraction uses basic format-specific heuristics; it does not execute package ma
 
 Fenced code blocks in documentation go stale just as quickly as any other reference. The `code-snippet` rule validates three aspects of code examples:
 
-**Import statements** — verifies that the module path resolves to an actual source file and that each imported symbol is exported from it. Only relative imports are checked; bare npm/package imports are skipped.
+**Import statements** — verifies that the module path resolves to an actual source file and that each imported symbol is exported from it. Only relative imports are checked; bare npm/package imports are skipped. The checker cannot follow an `export * from` that points to an external package or to a file outside `sourcePatterns`. In that case, it reports a missing named symbol as skipped. It also skips the symbols of an imported file that `sourcePatterns` does not match.
 
 If your docs contain:
 

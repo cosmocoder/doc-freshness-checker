@@ -1522,6 +1522,7 @@ describe('runner', () => {
         functionSignatures: new Map(),
         interfaceKeys: new Map(),
         exportsByFile: new Map(),
+        incompleteExports: new Set<string>(),
         patternInputs: [],
       };
       const load = vi.spyOn(SourceIndex.prototype, 'load').mockResolvedValue(snapshot);

@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { glob } from 'node:fs/promises';
+import { moduleCandidates, stripTypeModifier } from '../utils/moduleSpecifiers.js';
 import type { IncrementalInput } from '../validators/incrementalInputs.js';
 import type {
   DocFreshnessConfig,
@@ -19,6 +20,8 @@ export interface SourceIndexSnapshot {
   functionSignatures: Map<string, FunctionSignature[]>;
   interfaceKeys: Map<string, Set<string>>;
   exportsByFile: Map<string, Set<string>>;
+  /** Files whose export list lacks the names of an unresolved `export * from`. */
+  incompleteExports: Set<string>;
   patternInputs: IncrementalInput[] | null;
 }
 
@@ -133,6 +136,7 @@ export class SourceIndex {
     functionSignatures: new Map(),
     interfaceKeys: new Map(),
     exportsByFile: new Map(),
+    incompleteExports: new Set(),
     patternInputs: null,
   };
   private readonly reads = new Map<string, Promise<string>>();
@@ -166,6 +170,7 @@ export class SourceIndex {
     const rootDir = config.rootDir || process.cwd();
     const patterns = config.sourcePatterns || SNIPPET_FALLBACK;
     const files = await this.findFiles(patterns, rootDir, SNIPPET_IGNORES);
+    const starTargets = new Map<string, string[]>();
     for (const file of files) {
       const content = await this.read(file);
       const relativePath = path.relative(rootDir, file);
@@ -174,7 +179,69 @@ export class SourceIndex {
       this.indexFunctionSignatures(this.snapshot.functionSignatures, content, relativePath, language);
       this.indexInterfaceDefinitions(this.snapshot.interfaceKeys, content, language);
       this.snapshot.exportsByFile.set(relativePath, this.extractExports(content, language));
+      if (language === 'javascript' || language === 'typescript') {
+        this.indexStarExports(starTargets, content, relativePath);
+      }
     }
+    this.expandStarExports(starTargets, rootDir);
+  }
+
+  private indexStarExports(starTargets: Map<string, string[]>, content: string, filePath: string): void {
+    // Anchored to the line start, so that a commented-out statement does not count.
+    const starPattern = /^[ \t]*export\s+(?:type\s+)?\*\s*(?:as\s+(\w+)\s+)?from\s*['"]([^'"]+)['"]/gm;
+    const withoutBlockComments = content.replace(/^[ \t]*\/\*[\s\S]*?\*\//gm, '');
+    for (const [, namespace, specifier] of withoutBlockComments.matchAll(starPattern)) {
+      if (namespace) {
+        this.snapshot.exportsByFile.get(filePath)?.add(namespace);
+      }
+      else {
+        const targets = starTargets.get(filePath) || [];
+        starTargets.set(filePath, [...targets, specifier]);
+      }
+    }
+  }
+
+  private expandStarExports(starTargets: Map<string, string[]>, rootDir: string): void {
+    const resolvedTargets = new Map(
+      Array.from(starTargets, ([filePath, specifiers]) => [
+        filePath,
+        specifiers.map((specifier) => this.resolveStarTarget(filePath, specifier, rootDir)),
+      ])
+    );
+    for (const filePath of resolvedTargets.keys()) {
+      const exports = this.snapshot.exportsByFile.get(filePath);
+      // A Set visits entries added during iteration, which follows chains and stops at cycles.
+      const reachable = new Set([filePath]);
+      for (const current of reachable) {
+        for (const target of resolvedTargets.get(current) || []) {
+          if (!target) {
+            this.snapshot.incompleteExports.add(filePath);
+            continue;
+          }
+          reachable.add(target);
+          for (const name of this.snapshot.exportsByFile.get(target) || []) {
+            if (name !== 'default') {
+              exports?.add(name);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  private resolveStarTarget(fromFile: string, specifier: string, rootDir: string): string | undefined {
+    if (!specifier.startsWith('.')) {
+      return undefined;
+    }
+    const targetPath = path.join(path.dirname(fromFile), specifier);
+    // A real file that is not indexed wins over an indexed TypeScript file of the same name.
+    const isIndexed = this.snapshot.snippetFiles.has(targetPath);
+    if (!isIndexed && fs.statSync(path.join(rootDir, targetPath), { throwIfNoEntry: false })?.isFile()) {
+      return undefined;
+    }
+    return moduleCandidates(targetPath)
+      .map((candidate) => path.normalize(candidate))
+      .find((candidate) => this.snapshot.snippetFiles.has(candidate));
   }
 
   private patternFallback(): string[] {
@@ -483,16 +550,15 @@ export class SourceIndex {
       return exports;
     }
 
-    const directPattern = /export\s+(?:default\s+)?(?:async\s+)?(?:function|class|const|let|var|interface|type|enum)\s+(\w+)/g;
+    const directPattern = /export\s+(?:async\s+)?(?:function|class|const|let|var|interface|type|enum)\s+(\w+)/g;
     let match: RegExpExecArray | null;
     while ((match = directPattern.exec(content)) !== null) {
       exports.add(match[1]);
     }
-    const namedPattern = /export\s*\{([^}]+)\}/g;
+    const namedPattern = /export\s*(?:type\s*)?\{([^}]+)\}/g;
     while ((match = namedPattern.exec(content)) !== null) {
       for (const item of match[1].split(',')) {
-        const exported = item
-          .trim()
+        const exported = stripTypeModifier(item.trim())
           .split(/\s+as\s+/)
           .at(-1)
           ?.trim();
@@ -501,16 +567,7 @@ export class SourceIndex {
         }
       }
     }
-    const defaultPattern = /export\s+default\s+(\w+)\s*[;\n]/g;
-    while ((match = defaultPattern.exec(content)) !== null) {
-      exports.add(match[1]);
-      exports.add('default');
-    }
-    const defaultDeclarationPattern = /export\s+default\s+(?:async\s+)?(?:function|class)\b(?:\s+(\w+))?/g;
-    while ((match = defaultDeclarationPattern.exec(content)) !== null) {
-      if (match[1]) {
-        exports.add(match[1]);
-      }
+    if (/export\s+default\s+(?:\w+\s*[;\n]|(?:async\s+)?(?:function|class)\b)/.test(content)) {
       exports.add('default');
     }
     const commonJsPattern = /module\.exports\s*=\s*\{([^}]+)\}/g;
