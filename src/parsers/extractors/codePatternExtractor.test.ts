@@ -73,4 +73,16 @@ describe('CodePatternExtractor', () => {
       ['Third', 10],
     ]);
   });
+
+  it('reports the line of the symbol name when a match covers several lines', () => {
+    const doc = makeDoc(['```ts', 'export {', '  Widget,', '};', '```'].join('\n'));
+
+    expect(extractor.extract(doc).map((r) => [r.value, r.lineNumber])).toEqual([['Widget', 3]]);
+  });
+
+  it('accepts a configured pattern that already has the d flag', () => {
+    const custom = new CodePatternExtractor({ languagePatterns: { typescript: [{ regex: /\bmodule\s+(\w+)/dg, kind: 'module' }] } });
+
+    expect(custom.extract(makeDoc('```ts\nmodule Api\n```')).map((r) => [r.value, r.lineNumber])).toEqual([['Api', 2]]);
+  });
 });

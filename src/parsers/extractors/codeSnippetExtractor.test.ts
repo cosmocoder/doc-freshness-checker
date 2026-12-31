@@ -105,13 +105,6 @@ describe('CodeSnippetExtractor', () => {
       expect(refs[0].language).toBe('go');
     });
 
-    it('extracts Go grouped imports', () => {
-      const doc = makeDoc(['```go', 'import (', '  "fmt"', '  "net/http"', ')', '```'].join('\n'));
-      const refs = extractor.extract(doc).filter((r) => r.kind === 'import');
-      expect(refs).toHaveLength(2);
-      expect(refs.map((r) => r.value)).toEqual(['fmt', 'net/http']);
-    });
-
     it('handles multiple imports in one block', () => {
       const doc = makeDoc(
         ['```typescript', "import { UserService } from './services/user';", "import { Config } from './config';", '```'].join('\n')
@@ -345,12 +338,12 @@ describe('CodeSnippetExtractor', () => {
   });
 
   it('reports the line of each path in a grouped Go import', () => {
-    const doc = makeDoc(['Intro.', '```go', 'import (', '\t"fmt"', '', '\t"os"', ')', '```'].join('\n'));
+    const doc = makeDoc(['Intro.', '```go', 'import (', '\t"fmt"', '', '\t"net/http"', ')', '```'].join('\n'));
     const refs = extractor.extract(doc).filter((r) => r.kind === 'import');
 
     expect(refs.map((r) => [r.value, r.lineNumber])).toEqual([
       ['fmt', 4],
-      ['os', 6],
+      ['net/http', 6],
     ]);
   });
 });

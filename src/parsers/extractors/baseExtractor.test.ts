@@ -34,6 +34,23 @@ describe('BaseExtractor', () => {
       expect(extractor.findLineNumber(content, 6)).toBe(2);
       expect(extractor.findLineNumber(content, 12)).toBe(3);
     });
+
+    it('returns correct line numbers after an earlier index or other content', () => {
+      expect(extractor.findLineNumber('a\nb\nc', 4)).toBe(3);
+      expect(extractor.findLineNumber('a\nb\nc', 2)).toBe(2);
+      expect(extractor.findLineNumber('abc\nd', 4)).toBe(2);
+    });
+
+    it('reads each part of the content once for ascending indexes', () => {
+      const content = 'line\n'.repeat(100);
+      const substring = vi.spyOn(String.prototype, 'substring');
+      const lines = Array.from({ length: 100 }, (_, index) => extractor.findLineNumber(content, index * 5));
+      const charactersRead = substring.mock.results.reduce((total, { value }) => total + value.length, 0);
+      substring.mockRestore();
+
+      expect(lines.at(-1)).toBe(100);
+      expect(charactersRead).toBeLessThanOrEqual(content.length);
+    });
   });
 
   describe('getContext', () => {

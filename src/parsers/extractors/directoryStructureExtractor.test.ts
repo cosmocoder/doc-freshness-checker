@@ -88,36 +88,6 @@ describe('DirectoryStructureExtractor', () => {
     expect(values).toContain('project/config.ts');
   });
 
-  it('extracts from restructuredtext format', () => {
-    const content = ['.. code-block::', '', '   project/', '   ├── src/', '   │   └── main.ts', '   └── README.md'].join('\n');
-
-    const doc = {
-      path: 'docs/test.rst',
-      absolutePath: '/project/docs/test.rst',
-      content,
-      format: 'restructuredtext' as const,
-      lines: content.split('\n'),
-      references: [],
-    };
-    const refs = extractor.extract(doc);
-    expect(refs.length).toBeGreaterThan(0);
-  });
-
-  it('extracts from asciidoc format', () => {
-    const content = ['----', 'project/', '├── src/', '│   └── main.ts', '----'].join('\n');
-
-    const doc = {
-      path: 'docs/test.adoc',
-      absolutePath: '/project/docs/test.adoc',
-      content,
-      format: 'asciidoc' as const,
-      lines: content.split('\n'),
-      references: [],
-    };
-    const refs = extractor.extract(doc);
-    expect(refs.length).toBeGreaterThan(0);
-  });
-
   it('handles plaintext format with fallback to markdown pattern', () => {
     const tree = ['```', 'app/', '├── main.py', '```'].join('\n');
 

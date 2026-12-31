@@ -6,6 +6,7 @@ import type { Document, DocumentFormat, Reference } from '../../types.js';
 export class BaseExtractor {
   type: string;
   supportedFormats: DocumentFormat[];
+  private lineCursor = { content: '', index: 0, line: 1 };
 
   constructor(type: string) {
     this.type = type;
@@ -24,8 +25,12 @@ export class BaseExtractor {
    * Helper to find line number for a match
    */
   findLineNumber(content: string, matchIndex: number): number {
-    const upToMatch = content.substring(0, matchIndex);
-    return upToMatch.split('\n').length;
+    // Continue from the previous match, so that a long document is not read again for each one.
+    const canContinue = this.lineCursor.content === content && this.lineCursor.index <= matchIndex;
+    const { index, line } = canContinue ? this.lineCursor : { index: 0, line: 1 };
+    const matchLine = line + content.substring(index, matchIndex).split('\n').length - 1;
+    this.lineCursor = { content, index: matchIndex, line: matchLine };
+    return matchLine;
   }
 
   /**
